@@ -2,14 +2,22 @@
 
 Topics:
 
-* subscribes ``/map`` (``nav_msgs/OccupancyGrid``, transient-local, like map_server)
+* subscribes ``map_topic`` (default ``/map``; ``nav_msgs/OccupancyGrid``,
+  transient-local like map_server and the Nav2 costmap publisher)
 * subscribes ``/initialpose`` (``geometry_msgs/PoseWithCovarianceStamped``, RViz "2D Pose Estimate")
 * subscribes ``/goal_pose`` (``geometry_msgs/PoseStamped``, RViz "2D Goal Pose")
 * publishes ``/plan`` (``nav_msgs/Path``)
+* serves ``service_name`` (default ``gridplan/get_plan``; ``nav_msgs/srv/GetPlan``),
+  which the Nav2 plugin in ``ros2/gridplan_nav2_plugin`` calls
 
 Parameters: ``algorithm`` (astar | dijkstra | greedy | theta), ``connectivity``
 (4 | 8), ``robot_radius`` (m), ``smooth`` (bool), ``occupied_threshold`` (0..100),
-``unknown_is_occupied`` (bool).
+``unknown_is_occupied`` (bool), ``map_topic``, ``service_name``.
+
+With Nav2, point ``map_topic`` at ``/global_costmap/costmap`` and set
+``occupied_threshold:=99``: Nav2 publishes its costmap with "inscribed" cells
+(where the robot would touch an obstacle) as 99 and lethal ones as 100, so its
+own inflation is reused and ``robot_radius`` should stay 0.
 
 Run (inside a sourced ROS 2 environment, with gridplan installed)::
 
@@ -90,14 +98,22 @@ class PlannerCore:
         self.start = (x, y)
 
     def plan_to(self, x: float, y: float, stamp: Any = None) -> PlanOutcome:
-        """Plan from the stored start to world point ``(x, y)``."""
+        """Plan from the stored start (``/initialpose``) to world point ``(x, y)``."""
         if self.planning_grid is None:
             return PlanOutcome(None, "no map received yet")
         if self.start is None:
             return PlanOutcome(None, "no start pose received yet (publish /initialpose)")
+        return self.plan_between(self.start, (x, y), stamp)
+
+    def plan_between(
+        self, start_xy: tuple[float, float], goal_xy: tuple[float, float], stamp: Any = None
+    ) -> PlanOutcome:
+        """Plan between two world points; used by ``/goal_pose`` and the GetPlan service."""
+        if self.planning_grid is None:
+            return PlanOutcome(None, "no map received yet")
         try:
-            start = world_to_cell(self.planning_grid, *self.start)
-            goal = world_to_cell(self.planning_grid, x, y)
+            start = world_to_cell(self.planning_grid, *start_xy)
+            goal = world_to_cell(self.planning_grid, *goal_xy)
         except ValueError as error:
             return PlanOutcome(None, f"cannot plan: {error}")
         result = plan(
@@ -126,6 +142,7 @@ def _make_node_class() -> type:
     from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
     from nav_msgs.msg import OccupancyGrid as OccupancyGridMsg
     from nav_msgs.msg import Path
+    from nav_msgs.srv import GetPlan
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
@@ -140,16 +157,22 @@ def _make_node_class() -> type:
                 for name in PlannerSettings.__dataclass_fields__
             }
             self.core = PlannerCore(PlannerSettings(**params))
+            map_topic = self.declare_parameter("map_topic", "map").value
+            service_name = self.declare_parameter("service_name", "gridplan/get_plan").value
             map_qos = QoSProfile(
                 depth=1,
                 durability=DurabilityPolicy.TRANSIENT_LOCAL,
                 reliability=ReliabilityPolicy.RELIABLE,
             )
-            self.create_subscription(OccupancyGridMsg, "map", self._on_map, map_qos)
+            self.create_subscription(OccupancyGridMsg, map_topic, self._on_map, map_qos)
             self.create_subscription(PoseWithCovarianceStamped, "initialpose", self._on_start, 10)
             self.create_subscription(PoseStamped, "goal_pose", self._on_goal, 10)
             self.plan_pub = self.create_publisher(Path, "plan", 10)
-            self.get_logger().info(f"gridplan planner ready: {self.core.settings}")
+            self.create_service(GetPlan, service_name, self._on_get_plan)
+            self.get_logger().info(
+                f"gridplan planner ready on map '{map_topic}', service '{service_name}': "
+                f"{self.core.settings}"
+            )
 
         def _on_map(self, msg: Any) -> None:
             self.get_logger().info(self.core.set_map(msg))
@@ -167,6 +190,20 @@ def _make_node_class() -> type:
                 return
             self.plan_pub.publish(outcome.message)
             self.get_logger().info(outcome.log)
+
+        def _on_get_plan(self, request: Any, response: Any) -> Any:
+            """GetPlan service: an empty ``plan.poses`` means no path was found."""
+            start, goal = request.start.pose.position, request.goal.pose.position
+            stamp = self.get_clock().now().to_msg()
+            outcome = self.core.plan_between((start.x, start.y), (goal.x, goal.y), stamp=stamp)
+            if outcome.message is None:
+                self.get_logger().warning(f"GetPlan: {outcome.log}")
+                response.plan.header.frame_id = self.core.frame_id
+                response.plan.header.stamp = stamp
+                return response
+            response.plan = outcome.message
+            self.get_logger().info(f"GetPlan: {outcome.log}")
+            return response
 
     return PlannerNode
 

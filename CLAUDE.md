@@ -47,6 +47,10 @@ python -m venv .venv                                         # once
 - `src/gridplan/ros_node.py`: `PlannerCore` (all logic, no rclpy, unit-tested) + thin rclpy node;
   console script `gridplan-ros-planner`. ROS tests use stand-in messages locally; the CI `ros2`
   job runs them against real ROS 2 Jazzy and fails if the end-to-end test is skipped.
+- `ros2/gridplan_nav2_plugin/`: C++ Nav2 GlobalPlanner plugin (ament_cmake, built with -Werror)
+  that forwards createPlan() to the node's `nav_msgs/srv/GetPlan` service. It cannot be built
+  on this Windows machine; the CI `nav2` job builds it with colcon and runs
+  `test/nav2_end_to_end.py` against a real planner_server. Change it only with that job green.
 - `src/gridplan/viz.py`: `plot_result`, `animate_search`, `plot_navigation`, `plot_result_3d`, `trace_frames`, `COLORS`.
 - `tests/conftest.py`: holds `reference_costs`, an independent Dijkstra used as ground
   truth. Do not replace it with `gridplan.search`.

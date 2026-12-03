@@ -21,3 +21,7 @@ out/
 .idea/
 Thumbs.db
 .DS_Store
+
+# colcon (ROS 2 workspace) outputs
+install/
+log/

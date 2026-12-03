@@ -355,5 +355,46 @@ def test_node_end_to_end(msgs):  # pragma: no cover - runs in the ROS CI job
         assert path.header.frame_id == "map"
         last = path.poses[-1].pose.position
         assert (last.x, last.y) == pytest.approx((0.95, 0.45))
+
+        # The GetPlan service (what the Nav2 plugin calls) gives the same answer.
+        from nav_msgs.srv import GetPlan
+
+        client = helper.create_client(GetPlan, "gridplan/get_plan")
+        assert spin_until(client.service_is_ready)
+        request = GetPlan.Request()
+        request.start.pose.position.x, request.start.pose.position.y = 0.05, 0.05
+        request.goal.pose.position.x, request.goal.pose.position.y = 0.95, 0.45
+        future = client.call_async(request)
+        assert spin_until(future.done)
+        service_path = future.result().plan
+        assert len(service_path.poses) == len(path.poses)
+        # Unreachable goal (inside the wall): an empty plan, not an exception.
+        request.goal.pose.position.x, request.goal.pose.position.y = 0.05, 0.25
+        future = client.call_async(request)
+        assert spin_until(future.done)
+        assert len(future.result().plan.poses) == 0
     finally:
         rclpy.try_shutdown()
+
+
+def test_core_plan_between_needs_no_stored_start(msgs):
+    core = PlannerCore()
+    assert "no map" in core.plan_between((0.05, 0.05), (0.95, 0.45)).log
+    core.set_map(map_msg(msgs, DOOR_MAP, resolution=0.1))
+    outcome = core.plan_between((0.05, 0.05), (0.95, 0.45))
+    assert core.start is None  # the service path never touches /initialpose
+    assert outcome.message is not None, outcome.log
+
+
+def test_core_on_nav2_style_costmap(msgs):
+    """Nav2 publishes inscribed cells as 99 and lethal as 100: threshold 99 blocks both."""
+    costmap = np.zeros((5, 10), dtype=np.int8)
+    costmap[2, :] = 99  # an inscribed band the robot centre must not enter...
+    costmap[2, 4:6] = 50  # ...except a door that is merely "close to something"
+    core = PlannerCore(PlannerSettings(occupied_threshold=99))
+    core.set_map(map_msg(msgs, costmap, resolution=0.1))
+    outcome = core.plan_between((0.05, 0.05), (0.95, 0.45))
+    assert outcome.message is not None, outcome.log
+    core = PlannerCore(PlannerSettings(occupied_threshold=50))  # stricter: door closed
+    core.set_map(map_msg(msgs, costmap, resolution=0.1))
+    assert core.plan_between((0.05, 0.05), (0.95, 0.45)).message is None

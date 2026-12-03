@@ -1,0 +1,8 @@
+<library path="gridplan_nav2_plugin">
+  <class type="gridplan_nav2_plugin::GridplanPlanner" base_class_type="nav2_core::GlobalPlanner">
+    <description>
+      Global planner that forwards each request to the gridplan Python node
+      (nav_msgs/srv/GetPlan), so Nav2 can use gridplan's A*, Theta* and smoothing.
+    </description>
+  </class>
+</library>
