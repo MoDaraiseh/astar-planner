@@ -1,15 +1,20 @@
 """Compare planners and heuristics on the same maps.
 
-For each map, every configuration (A* with each heuristic, Dijkstra, Greedy) is
-run on the same start/goal. Reported per configuration:
+For each map, every configuration (Dijkstra, A* with each heuristic, Greedy,
+A* + smoothing, Theta*) is run on the same start/goal. Reported per configuration:
 
 * expanded  - nodes expanded (the hardware-independent measure of effort)
 * cost      - path cost
-* vs opt    - cost / Dijkstra's cost (1.000 = optimal)
-* ms        - median runtime over --repeats runs
+* vs opt    - cost / Dijkstra's cost, the optimal *grid* path (1.000 = optimal).
+              Any-angle paths (A* + smoothing, Theta*) can go below 1.
+* optimal   - whether the grid path is optimal; "-" for any-angle rows
+* ms        - median runtime over --repeats runs (includes smoothing)
 
 Random maps are aggregated over --random-count seeds (means; "optimal" counts
 how many seeds reached the optimal cost).
+
+A final section compares replanning in an unknown map: a robot with a short
+sensor range drives to the goal using D* Lite or A* from scratch.
 
 Examples:
     python scripts/benchmark.py
@@ -21,14 +26,17 @@ from __future__ import annotations
 import argparse
 import statistics
 import sys
+import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from gridplan.dstar_lite import navigate
 from gridplan.grid import Cell, Connectivity, OccupancyGrid
 from gridplan.heuristics import HEURISTICS, default_heuristic, is_admissible
 from gridplan.maps import corner_endpoints, load_ascii, load_png, random_grid
-from gridplan.search import SearchResult, plan
+from gridplan.search import SearchResult, path_cost, plan
+from gridplan.smoothing import smooth_path
 
 MAPS_DIR = Path(__file__).resolve().parents[1] / "maps"
 EPS = 1e-9
@@ -40,11 +48,18 @@ class Config:
 
     algorithm: str
     heuristic: str | None = None
+    smooth: bool = False
 
     @property
     def label(self) -> str:
-        """Display name, e.g. ``astar/octile``."""
-        return self.algorithm if self.heuristic is None else f"{self.algorithm}/{self.heuristic}"
+        """Display name, e.g. ``astar/octile`` or ``astar/octile+smooth``."""
+        name = self.algorithm if self.heuristic is None else f"{self.algorithm}/{self.heuristic}"
+        return name + ("+smooth" if self.smooth else "")
+
+    @property
+    def any_angle(self) -> bool:
+        """Whether the path is any-angle, so grid optimality does not apply."""
+        return self.smooth or self.algorithm == "theta"
 
 
 @dataclass(frozen=True)
@@ -58,13 +73,15 @@ class Problem:
 
 
 def configurations(connectivity: Connectivity) -> list[Config]:
-    """Dijkstra, A* with every heuristic, and Greedy with the default heuristic."""
-    greedy_h = next(n for n, h in HEURISTICS.items() if h is default_heuristic(connectivity))
+    """Dijkstra, A* with every heuristic, Greedy, A* + smoothing and Theta*."""
+    default_h = next(n for n, h in HEURISTICS.items() if h is default_heuristic(connectivity))
     astar_hs = [n for n in HEURISTICS if n != "zero"]  # astar/zero is just Dijkstra again
     return [
         Config("dijkstra"),
         *(Config("astar", name) for name in astar_hs),
-        Config("greedy", greedy_h),
+        Config("greedy", default_h),
+        Config("astar", default_h, smooth=True),
+        Config("theta", "euclidean"),
     ]
 
 
@@ -105,7 +122,19 @@ def run(problem: Problem, config: Config, connectivity: Connectivity, repeats: i
         )
         for _ in range(repeats)
     ]
+    if config.smooth:
+        results = [_smoothed(problem, r) for r in results]
     return results[-1], statistics.median(r.runtime_s for r in results) * 1e3
+
+
+def _smoothed(problem: Problem, result: SearchResult) -> SearchResult:
+    """The result with its path smoothed; runtime includes the smoothing."""
+    if not result.success:
+        return result
+    t0 = time.perf_counter()
+    path = smooth_path(problem.grid, result.path)
+    extra = time.perf_counter() - t0
+    return replace(result, path=path, cost=path_cost(path), runtime_s=result.runtime_s + extra)
 
 
 def benchmark_problem(problem, configs, connectivity, repeats) -> list[list[str]]:
@@ -133,7 +162,7 @@ def benchmark_problem(problem, configs, connectivity, repeats) -> list[list[str]
                 str(result.nodes_expanded),
                 f"{result.cost:.2f}",
                 f"{result.cost / optimal:.3f}",
-                "yes" if is_optimal else "NO",
+                "-" if config.any_angle else ("yes" if is_optimal else "NO"),
                 f"{ms:.2f}",
             ]
         )
@@ -168,10 +197,38 @@ def benchmark_random(problems, configs, connectivity, repeats) -> list[list[str]
                 f"{statistics.mean(s['expanded']):.0f}",
                 "-",
                 f"{statistics.mean(s['ratio']):.3f}",
-                f"{int(sum(s['optimal']))}/{solved}",
+                "-" if config.any_angle else f"{int(sum(s['optimal']))}/{solved}",
                 f"{statistics.mean(s['ms']):.2f}",
             ]
         )
+    return rows
+
+
+def benchmark_replanning(problems, connectivity, sensor_range) -> list[list[str]]:
+    """Rows comparing D* Lite with A*-from-scratch while exploring an unknown map."""
+    rows = []
+    for problem in problems:
+        for planner in ("dstar", "astar"):
+            t0 = time.perf_counter()
+            nav = navigate(
+                problem.grid,
+                problem.start,
+                problem.goal,
+                sensor_range=sensor_range,
+                planner=planner,
+                connectivity=connectivity,
+            )
+            ms = (time.perf_counter() - t0) * 1e3
+            rows.append(
+                [
+                    f"{problem.name}/{planner}",
+                    "yes" if nav.reached_goal else "NO",
+                    f"{nav.distance:.2f}",
+                    str(nav.replans),
+                    str(nav.total_expanded),
+                    f"{ms:.0f}",
+                ]
+            )
     return rows
 
 
@@ -207,6 +264,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--random-count", type=int, default=20, help="number of random maps")
     parser.add_argument("--random-size", default="40x60", help="random map size ROWSxCOLS")
     parser.add_argument("--density", type=float, default=0.25, help="random map obstacle density")
+    parser.add_argument("--sensor-range", type=float, default=3.0, help="replanning sensor range")
+    parser.add_argument(
+        "--skip-replanning", action="store_true", help="skip the D* Lite replanning section"
+    )
     return parser.parse_args(argv)
 
 
@@ -232,6 +293,11 @@ def main(argv: list[str] | None = None) -> int:
         f"{args.random_count} seeds (means over solvable maps)"
     )
     print(format_table(headers, benchmark_random(problems, configs, connectivity, args.repeats)))
+    if not args.skip_replanning:
+        print(f"\n== replanning in an unknown map (sensor range {args.sensor_range} cells)")
+        headers = ["map/planner", "reached", "driven", "replans", "expanded", "ms"]
+        rows = benchmark_replanning(sample_problems(), connectivity, args.sensor_range)
+        print(format_table(headers, rows))
     if any(label(c, connectivity).endswith("*") for c in configs):
         print("\n* heuristic is not admissible here: A* may return a longer path.")
     return 0

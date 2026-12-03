@@ -22,6 +22,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from numpy.typing import NDArray
 
+from gridplan.dstar_lite import NavigationResult
 from gridplan.grid import Cell, OccupancyGrid
 from gridplan.search import SearchResult, SearchTrace, path_cost
 
@@ -29,6 +30,7 @@ COLORS: dict[str, str] = {
     "free": "#ffffff",
     "obstacle": "#2b2b2b",
     "inflation": "#a3a3a3",  # mid gray: blocked only by the robot's radius
+    "unseen": "#d9d9d9",  # light gray: real obstacles the robot never sensed
     "explored": "#cce3fd",  # light blue: recedes, reads as "already covered"
     "open": "#f2a600",  # yellow: the frontier
     "path": "#1757ac",  # dark blue: the answer, strongest mark
@@ -245,6 +247,56 @@ def _add_legend(
         handlelength=1.2,
         columnspacing=1.2,
     )
+
+
+def plot_navigation(
+    true_grid: OccupancyGrid,
+    nav: NavigationResult,
+    start: Cell,
+    goal: Cell,
+    *,
+    ax: Axes | None = None,
+    title: str | None = None,
+) -> Axes:
+    """Draw a :func:`gridplan.dstar_lite.navigate` run on the real map.
+
+    Obstacles the robot discovered are dark, real obstacles it never sensed are
+    light gray, and the line is the trajectory it actually drove.
+    """
+    ax = ax if ax is not None else _new_axes(true_grid)
+    known = nav.known.occupied if nav.known is not None else true_grid.occupied
+    image = np.empty((*true_grid.shape, 3))
+    image[:] = mcolors.to_rgb(COLORS["free"])
+    image[true_grid.occupied] = mcolors.to_rgb(COLORS["unseen"])
+    image[true_grid.occupied & known] = mcolors.to_rgb(COLORS["obstacle"])
+    ax.imshow(image, origin="upper", interpolation="nearest")
+    if nav.trajectory:
+        _plot_cells(ax, nav.trajectory, linewidth=2.5, solid_capstyle="round")
+    _draw_endpoints(ax, start, goal)
+    outcome = "reached goal" if nav.reached_goal else "did not reach goal"
+    default_title = (
+        f"{outcome} · driven {nav.distance:.2f} · {nav.replans} replans · "
+        f"{nav.total_expanded} expanded"
+    )
+    _style_axes(ax, title if title is not None else default_title)
+    handles = [
+        Patch(facecolor=COLORS["obstacle"], edgecolor="#c4c4c4", label="seen obstacle"),
+        Patch(facecolor=COLORS["unseen"], edgecolor="#c4c4c4", label="unseen obstacle"),
+        Line2D([], [], color=COLORS["path"], linewidth=2.5, label="trajectory"),
+        Line2D([], [], marker="o", color=COLORS["start"], markersize=8, ls="none", label="start"),
+        Line2D([], [], marker="*", color=COLORS["goal"], markersize=12, ls="none", label="goal"),
+    ]
+    ax.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.0),
+        ncol=len(handles),
+        frameon=False,
+        fontsize=9,
+        handlelength=1.2,
+        columnspacing=1.2,
+    )
+    return ax
 
 
 # --- animation ----------------------------------------------------------------

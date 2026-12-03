@@ -205,7 +205,7 @@ def greedy_best_first(
     )
 
 
-ALGORITHMS: tuple[str, ...] = ("astar", "dijkstra", "greedy")
+ALGORITHMS: tuple[str, ...] = ("astar", "dijkstra", "greedy", "theta")
 """Names accepted by :func:`plan`."""
 
 
@@ -220,7 +220,7 @@ def plan(
     weight: float = 1.0,
     record_trace: bool = False,
 ) -> SearchResult:
-    """Run a planner chosen by name: ``"astar"``, ``"dijkstra"`` or ``"greedy"``.
+    """Run a planner chosen by name: ``"astar"``, ``"dijkstra"``, ``"greedy"`` or ``"theta"``.
 
     Convenient for CLIs and benchmarks. ``heuristic`` is ignored by Dijkstra
     (it uses no heuristic), and ``weight`` only applies to A*.
@@ -235,6 +235,10 @@ def plan(
         return dijkstra(grid, start, goal, **common)
     if algorithm == "greedy":
         return greedy_best_first(grid, start, goal, heuristic=heuristic, **common)
+    if algorithm == "theta":
+        from gridplan.theta_star import theta_star  # deferred: theta_star imports this module
+
+        return theta_star(grid, start, goal, heuristic=heuristic, **common)
     raise ValueError(f"unknown algorithm {algorithm!r}; choose from {ALGORITHMS}")
 
 

@@ -240,3 +240,58 @@ def test_demo_reports_robot_too_large():
     )
     assert completed.returncode == 2
     assert "robot is too large" in completed.stderr
+
+
+def test_plot_navigation():
+    from gridplan.dstar_lite import navigate
+    from gridplan.viz import plot_navigation
+
+    grid = grid_from_rows(["......", "..##..", "......"])
+    nav = navigate(grid, (1, 0), (1, 5), sensor_range=1.5)
+    ax = plot_navigation(grid, nav, (1, 0), (1, 5))
+    labels = [text.get_text() for text in ax.get_legend().get_texts()]
+    assert labels == ["seen obstacle", "unseen obstacle", "trajectory", "start", "goal"]
+    assert ax.get_title(loc="left").startswith("reached goal")
+    assert list(ax.lines[0].get_xdata()) == [c for _, c in nav.trajectory]
+
+
+def test_replan_demo_script_runs(tmp_path):
+    out = tmp_path / "nav.png"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "scripts/replan_demo.py",
+            "--map",
+            "maps/trap.txt",
+            "--save",
+            str(out),
+            "--no-show",
+        ],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "fewer nodes than replanning with A*" in completed.stdout
+    assert out.stat().st_size > 0
+
+
+def test_demo_runs_theta_star():
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "scripts/demo.py",
+            "--map",
+            "maps/open_field.txt",
+            "--algo",
+            "theta",
+            "--no-show",
+        ],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "path cost      56.605" in completed.stdout
