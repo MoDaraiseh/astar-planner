@@ -1,5 +1,8 @@
 # gridplan
 
+[![CI](https://github.com/MoDaraiseh/astar-planner/actions/workflows/ci.yml/badge.svg)](https://github.com/MoDaraiseh/astar-planner/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A* path planning on 2D occupancy grids, the kind a mobile robot or rover builds from
 its sensors. It includes:
 
@@ -216,3 +219,7 @@ The current design leaves room for these extensions:
 - D\* Lite (replanning)
 - 3D grids
 - ROS 2 integration: `nav_msgs/OccupancyGrid` in, `nav_msgs/Path` out
+
+## License
+
+[MIT](LICENSE) © 2026 Mohammad Daraiseh
