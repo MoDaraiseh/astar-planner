@@ -29,7 +29,7 @@ import itertools
 import math
 import time
 
-from gridplan.grid import Cell, Connectivity, OccupancyGrid
+from gridplan.grid import Cell, Connectivity, OccupancyGrid, resolve_connectivity
 from gridplan.heuristics import Heuristic, euclidean
 from gridplan.search import (
     SearchResult,
@@ -50,7 +50,7 @@ def theta_star(
     goal: Cell,
     *,
     heuristic: Heuristic | None = None,
-    connectivity: Connectivity = Connectivity.EIGHT,
+    connectivity: Connectivity | None = None,
     record_trace: bool = False,
 ) -> SearchResult:
     """Plan an any-angle path with Theta*.
@@ -64,13 +64,16 @@ def theta_star(
         start: Start cell ``(row, col)``.
         goal: Goal cell ``(row, col)``.
         heuristic: Defaults to Euclidean, which is admissible for any-angle paths.
-        connectivity: Which cells are expanded as neighbors. The segments
-            themselves can be at any angle either way.
+        connectivity: Which cells are expanded as neighbors (default EIGHT).
+            The segments themselves can be at any angle either way.
         record_trace: Record the expansion order for visualization.
 
     Raises:
-        ValueError: If ``start`` or ``goal`` is out of bounds.
+        ValueError: If ``start`` or ``goal`` is out of bounds, or the grid is not 2D.
     """
+    if len(grid.shape) != 2:
+        raise ValueError("Theta* supports 2D grids only (its line-of-sight check is 2D)")
+    connectivity = resolve_connectivity(grid, connectivity)
     t_start = time.perf_counter()
     _check_in_bounds(grid, start, "start")
     _check_in_bounds(grid, goal, "goal")

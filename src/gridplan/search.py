@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Protocol
 
-from gridplan.grid import Cell, Connectivity, OccupancyGrid
+from gridplan.grid import Connectivity, Node, SearchSpace, resolve_connectivity
 from gridplan.heuristics import Heuristic, default_heuristic, zero
 
 PriorityFn = Callable[[float, float], float]
@@ -53,12 +53,12 @@ class SearchTrace:
             first expansion, is not included.
     """
 
-    expanded: list[Cell] = field(default_factory=list)
-    discovered: list[list[Cell]] = field(default_factory=list)
+    expanded: list[Node] = field(default_factory=list)
+    discovered: list[list[Node]] = field(default_factory=list)
 
-    def open_set_after(self, step: int) -> set[Cell]:
+    def open_set_after(self, step: int) -> set[Node]:
         """Cells on the open set (discovered but not yet expanded) after ``step`` expansions."""
-        seen: set[Cell] = set()
+        seen: set[Node] = set()
         for cells in self.discovered[:step]:
             seen.update(cells)
         if self.expanded:
@@ -80,7 +80,7 @@ class SearchResult:
     """
 
     status: SearchStatus
-    path: list[Cell]
+    path: list[Node]
     cost: float
     nodes_expanded: int
     runtime_s: float
@@ -97,11 +97,11 @@ class Planner(Protocol):
 
     def __call__(
         self,
-        grid: OccupancyGrid,
-        start: Cell,
-        goal: Cell,
+        grid: SearchSpace,
+        start: Node,
+        goal: Node,
         *,
-        connectivity: Connectivity = ...,
+        connectivity: Connectivity | None = ...,
         record_trace: bool = ...,
     ) -> SearchResult:
         """Plan a path from ``start`` to ``goal`` on ``grid``."""
@@ -112,12 +112,12 @@ class Planner(Protocol):
 
 
 def astar(
-    grid: OccupancyGrid,
-    start: Cell,
-    goal: Cell,
+    grid: SearchSpace,
+    start: Node,
+    goal: Node,
     *,
     heuristic: Heuristic | None = None,
-    connectivity: Connectivity = Connectivity.EIGHT,
+    connectivity: Connectivity | None = None,
     weight: float = 1.0,
     record_trace: bool = False,
 ) -> SearchResult:
@@ -129,7 +129,8 @@ def astar(
         goal: Goal cell ``(row, col)``.
         heuristic: Estimate of the remaining cost. Defaults to the tightest
             admissible one for ``connectivity`` (Manhattan for 4, Octile for 8).
-        connectivity: Allowed moves.
+        connectivity: Allowed moves. Defaults to EIGHT on a 2D grid and
+            TWENTY_SIX on a 3D :class:`gridplan.grid3d.VoxelGrid`.
         weight: Heuristic weight. ``1.0`` is classic, optimal A*. ``> 1`` is
             Weighted A*: faster, with cost at most ``weight`` times the optimum.
         record_trace: Record the expansion order for visualization.
@@ -142,6 +143,7 @@ def astar(
     """
     if weight < 0:
         raise ValueError(f"weight must be non-negative, got {weight}")
+    connectivity = resolve_connectivity(grid, connectivity)
     h = heuristic if heuristic is not None else default_heuristic(connectivity)
     return best_first_search(
         grid,
@@ -155,11 +157,11 @@ def astar(
 
 
 def dijkstra(
-    grid: OccupancyGrid,
-    start: Cell,
-    goal: Cell,
+    grid: SearchSpace,
+    start: Node,
+    goal: Node,
     *,
-    connectivity: Connectivity = Connectivity.EIGHT,
+    connectivity: Connectivity | None = None,
     record_trace: bool = False,
 ) -> SearchResult:
     """Plan with Dijkstra's algorithm (priority ``f = g``). Always optimal.
@@ -178,12 +180,12 @@ def dijkstra(
 
 
 def greedy_best_first(
-    grid: OccupancyGrid,
-    start: Cell,
-    goal: Cell,
+    grid: SearchSpace,
+    start: Node,
+    goal: Node,
     *,
     heuristic: Heuristic | None = None,
-    connectivity: Connectivity = Connectivity.EIGHT,
+    connectivity: Connectivity | None = None,
     record_trace: bool = False,
 ) -> SearchResult:
     """Plan with Greedy Best-First search (priority ``f = h``). Fast but not optimal.
@@ -193,6 +195,7 @@ def greedy_best_first(
 
     See :func:`astar` for the arguments.
     """
+    connectivity = resolve_connectivity(grid, connectivity)
     h = heuristic if heuristic is not None else default_heuristic(connectivity)
     return best_first_search(
         grid,
@@ -211,12 +214,12 @@ ALGORITHMS: tuple[str, ...] = ("astar", "dijkstra", "greedy", "theta")
 
 def plan(
     algorithm: str,
-    grid: OccupancyGrid,
-    start: Cell,
-    goal: Cell,
+    grid: SearchSpace,
+    start: Node,
+    goal: Node,
     *,
     heuristic: Heuristic | None = None,
-    connectivity: Connectivity = Connectivity.EIGHT,
+    connectivity: Connectivity | None = None,
     weight: float = 1.0,
     record_trace: bool = False,
 ) -> SearchResult:
@@ -246,13 +249,13 @@ def plan(
 
 
 def best_first_search(
-    grid: OccupancyGrid,
-    start: Cell,
-    goal: Cell,
+    grid: SearchSpace,
+    start: Node,
+    goal: Node,
     *,
     heuristic: Heuristic,
     priority: PriorityFn,
-    connectivity: Connectivity = Connectivity.EIGHT,
+    connectivity: Connectivity | None = None,
     record_trace: bool = False,
 ) -> SearchResult:
     """Generic best-first search, the engine behind every planner in this module.
@@ -293,6 +296,7 @@ def best_first_search(
         ValueError: If ``start`` or ``goal`` is out of bounds.
     """
     t_start = time.perf_counter()
+    connectivity = resolve_connectivity(grid, connectivity)
     _check_in_bounds(grid, start, "start")
     _check_in_bounds(grid, goal, "goal")
     if not grid.is_free(start):
@@ -303,12 +307,12 @@ def best_first_search(
     trace = SearchTrace() if record_trace else None
     counter = itertools.count()
     h_start = heuristic(start, goal)
-    open_heap: list[tuple[float, float, int, Cell]] = [
+    open_heap: list[tuple[float, float, int, Node]] = [
         (_heap_key(priority(0.0, h_start)), h_start, next(counter), start)
     ]
-    g_cost: dict[Cell, float] = {start: 0.0}
-    came_from: dict[Cell, Cell] = {}
-    closed: set[Cell] = set()
+    g_cost: dict[Node, float] = {start: 0.0}
+    came_from: dict[Node, Node] = {}
+    closed: set[Node] = set()
 
     while open_heap:
         cell = heapq.heappop(open_heap)[-1]
@@ -341,7 +345,7 @@ def best_first_search(
     return _failure(SearchStatus.NO_PATH, len(closed), t_start, trace)
 
 
-def reconstruct_path(came_from: dict[Cell, Cell], goal: Cell) -> list[Cell]:
+def reconstruct_path(came_from: dict[Node, Node], goal: Node) -> list[Node]:
     """Follow parent links back from ``goal`` and return the path start -> goal."""
     path = [goal]
     while path[-1] in came_from:
@@ -350,9 +354,12 @@ def reconstruct_path(came_from: dict[Cell, Cell], goal: Cell) -> list[Cell]:
     return path
 
 
-def path_cost(path: Sequence[Cell]) -> float:
-    """Sum of step lengths along ``path`` (1 per straight step, sqrt(2) per diagonal)."""
-    return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in itertools.pairwise(path))
+def path_cost(path: Sequence[Node]) -> float:
+    """Euclidean length of ``path`` (1 per straight step, sqrt(2) / sqrt(3) per diagonal).
+
+    Works for 2D and 3D paths, and for any-angle paths with longer segments.
+    """
+    return sum(math.dist(a, b) for a, b in itertools.pairwise(path))
 
 
 # --- helpers ------------------------------------------------------------------
@@ -365,7 +372,7 @@ def _heap_key(f: float) -> float:
     return round(f, _F_DECIMALS)
 
 
-def _check_in_bounds(grid: OccupancyGrid, cell: Cell, name: str) -> None:
+def _check_in_bounds(grid: SearchSpace, cell: Node, name: str) -> None:
     if not grid.in_bounds(cell):
         raise ValueError(f"{name} {cell} is outside the grid of shape {grid.shape}")
 

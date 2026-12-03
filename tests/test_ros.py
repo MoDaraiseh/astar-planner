@@ -1,0 +1,359 @@
+"""Tests for the ROS 2 adapter.
+
+With ROS 2 sourced (the CI ``ros2`` job), these use the real message classes and
+also run the node end-to-end. Without ROS, minimal stand-ins with the same field
+layout are installed instead, and the end-to-end test is skipped.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+import sys
+import types
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+import pytest
+
+from gridplan.grid import OccupancyGrid
+from gridplan.ros import (
+    cell_to_world,
+    grid_from_msg,
+    path_to_msg,
+    path_to_poses,
+    world_to_cell,
+    yaw_to_quaternion,
+)
+from gridplan.ros_node import PlannerCore, PlannerSettings
+
+HAVE_ROS = importlib.util.find_spec("rclpy") is not None
+
+
+# --- message classes: real if available, otherwise stand-ins ----------------------
+
+
+def _fake_modules() -> dict[str, types.ModuleType]:
+    @dataclass
+    class Header:
+        frame_id: str = ""
+        stamp: Any = None
+
+    @dataclass
+    class Point:
+        x: float = 0.0
+        y: float = 0.0
+        z: float = 0.0
+
+    @dataclass
+    class Quaternion:
+        x: float = 0.0
+        y: float = 0.0
+        z: float = 0.0
+        w: float = 1.0
+
+    @dataclass
+    class Pose:
+        position: Point = field(default_factory=Point)
+        orientation: Quaternion = field(default_factory=Quaternion)
+
+    @dataclass
+    class PoseStamped:
+        header: Header = field(default_factory=Header)
+        pose: Pose = field(default_factory=Pose)
+
+    @dataclass
+    class PoseWithCovariance:
+        pose: Pose = field(default_factory=Pose)
+
+    @dataclass
+    class PoseWithCovarianceStamped:
+        header: Header = field(default_factory=Header)
+        pose: PoseWithCovariance = field(default_factory=PoseWithCovariance)
+
+    @dataclass
+    class MapMetaData:
+        resolution: float = 0.0
+        width: int = 0
+        height: int = 0
+        origin: Pose = field(default_factory=Pose)
+
+    @dataclass
+    class OccupancyGridMsg:
+        header: Header = field(default_factory=Header)
+        info: MapMetaData = field(default_factory=MapMetaData)
+        data: list = field(default_factory=list)
+
+    @dataclass
+    class Path:
+        header: Header = field(default_factory=Header)
+        poses: list = field(default_factory=list)
+
+    def module(name: str, **members: Any) -> types.ModuleType:
+        mod = types.ModuleType(name)
+        mod.__dict__.update(members)
+        return mod
+
+    return {
+        "std_msgs": module("std_msgs"),
+        "std_msgs.msg": module("std_msgs.msg", Header=Header),
+        "geometry_msgs": module("geometry_msgs"),
+        "geometry_msgs.msg": module(
+            "geometry_msgs.msg",
+            Point=Point,
+            Quaternion=Quaternion,
+            Pose=Pose,
+            PoseStamped=PoseStamped,
+            PoseWithCovarianceStamped=PoseWithCovarianceStamped,
+        ),
+        "nav_msgs": module("nav_msgs"),
+        "nav_msgs.msg": module(
+            "nav_msgs.msg", MapMetaData=MapMetaData, OccupancyGrid=OccupancyGridMsg, Path=Path
+        ),
+    }
+
+
+@pytest.fixture
+def msgs(monkeypatch):
+    """Namespace with OccupancyGrid, Path, PoseStamped, ... message classes."""
+    if not HAVE_ROS:
+        for name, mod in _fake_modules().items():
+            monkeypatch.setitem(sys.modules, name, mod)
+    from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+    from nav_msgs.msg import OccupancyGrid as OccupancyGridMsg
+    from nav_msgs.msg import Path
+
+    return types.SimpleNamespace(
+        OccupancyGrid=OccupancyGridMsg,
+        Path=Path,
+        PoseStamped=PoseStamped,
+        PoseWithCovarianceStamped=PoseWithCovarianceStamped,
+    )
+
+
+def map_msg(msgs, values, resolution=0.5, origin=(0.0, 0.0), frame_id="map"):
+    """Build an OccupancyGrid message from ``values[y][x]`` (row 0 = lowest y)."""
+    values = np.asarray(values, dtype=np.int8)
+    msg = msgs.OccupancyGrid()
+    msg.header.frame_id = frame_id
+    msg.info.resolution = resolution
+    msg.info.height, msg.info.width = values.shape
+    msg.info.origin.position.x, msg.info.origin.position.y = origin
+    msg.data = [int(v) for v in values.ravel()]  # row-major: index = x + y * width
+    return msg
+
+
+# --- map conversion -------------------------------------------------------------
+
+
+def test_layout_is_row_y_col_x(msgs):
+    values = np.zeros((2, 3), dtype=np.int8)
+    values[1, 2] = 100  # y = 1, x = 2
+    grid = grid_from_msg(map_msg(msgs, values))
+    assert grid.shape == (2, 3)
+    assert grid.occupied[1, 2]
+    assert grid.occupied.sum() == 1
+
+
+def test_threshold_and_unknown(msgs):
+    msg = map_msg(msgs, [[0, 49, 50, 100, -1]])
+    assert grid_from_msg(msg).occupied.tolist() == [[False, False, True, True, True]]
+    assert grid_from_msg(msg, unknown_is_occupied=False).occupied.tolist() == [
+        [False, False, True, True, False]
+    ]
+    assert grid_from_msg(msg, occupied_threshold=101).occupied.tolist() == [
+        [False, False, False, False, True]
+    ]
+
+
+def test_resolution_and_origin_kept(msgs):
+    grid = grid_from_msg(map_msg(msgs, [[0, 0]], resolution=0.05, origin=(-1.5, 2.0)))
+    assert grid.resolution == pytest.approx(0.05)
+    assert grid.origin == pytest.approx((-1.5, 2.0))
+
+
+def test_bad_maps_rejected(msgs):
+    msg = map_msg(msgs, [[0, 0], [0, 0]])
+    msg.data = msg.data[:3]
+    with pytest.raises(ValueError, match="expected"):
+        grid_from_msg(msg)
+    rotated = map_msg(msgs, [[0]])
+    rotated.info.origin.orientation.z = math.sin(math.pi / 8)
+    rotated.info.origin.orientation.w = math.cos(math.pi / 8)
+    with pytest.raises(ValueError, match="rotated"):
+        grid_from_msg(rotated)
+
+
+# --- coordinates ----------------------------------------------------------------
+
+GRID = OccupancyGrid(np.zeros((4, 6), dtype=bool), resolution=0.5, origin=(-1.0, 2.0))
+
+
+def test_world_cell_round_trip():
+    for cell in [(0, 0), (3, 5), (2, 1)]:
+        assert world_to_cell(GRID, *cell_to_world(GRID, cell)) == cell
+    assert cell_to_world(GRID, (0, 0)) == pytest.approx((-0.75, 2.25))  # centre of the cell
+
+
+def test_world_to_cell_uses_cell_corners():
+    assert world_to_cell(GRID, -1.0, 2.0) == (0, 0)  # exactly the map corner
+    assert world_to_cell(GRID, -0.51, 2.49) == (0, 0)
+    assert world_to_cell(GRID, -0.5, 2.5) == (1, 1)
+    with pytest.raises(ValueError, match="outside"):
+        world_to_cell(GRID, -1.01, 2.0)
+    with pytest.raises(ValueError, match="outside"):
+        world_to_cell(GRID, 0.0, 4.0)  # y = 4.0 is one past the top edge
+
+
+def test_poses_face_the_next_waypoint():
+    poses = path_to_poses(GRID, [(0, 0), (0, 1), (1, 1)])
+    assert [p[2] for p in poses] == pytest.approx([0.0, math.pi / 2, math.pi / 2])
+    assert path_to_poses(GRID, [(2, 2)])[0][2] == 0.0
+
+
+def test_yaw_to_quaternion():
+    assert yaw_to_quaternion(0.0) == pytest.approx((0, 0, 0, 1))
+    assert yaw_to_quaternion(math.pi) == pytest.approx((0, 0, 1, 0), abs=1e-12)
+
+
+def test_path_to_msg(msgs):
+    stamp = object() if not HAVE_ROS else None
+    msg = path_to_msg(GRID, [(0, 0), (0, 1)], frame_id="odom", stamp=stamp)
+    assert isinstance(msg, msgs.Path)
+    assert msg.header.frame_id == "odom"
+    assert len(msg.poses) == 2
+    first = msg.poses[0]
+    assert first.header.frame_id == "odom"
+    assert (first.pose.position.x, first.pose.position.y) == pytest.approx((-0.75, 2.25))
+    assert first.pose.orientation.w == pytest.approx(1.0)  # facing +x towards (0, 1)
+
+
+# --- the planner core (everything the node does, minus rclpy) ----------------------
+
+DOOR_MAP = [  # values[y][x]; a wall at y = 2 with a 2-cell door at x = 4..5
+    [0] * 10,
+    [0] * 10,
+    [100, 100, 100, 100, 0, 0, 100, 100, 100, 100],
+    [0] * 10,
+    [0] * 10,
+]
+
+
+def test_core_requires_map_and_start(msgs):
+    core = PlannerCore()
+    assert "no map" in core.plan_to(1.0, 1.0).log
+    core.set_map(map_msg(msgs, DOOR_MAP, resolution=0.1))
+    assert "no start" in core.plan_to(0.95, 0.45).log
+    core.set_start(-5.0, -5.0)
+    assert "outside" in core.plan_to(0.95, 0.45).log
+
+
+@pytest.mark.parametrize("smooth", [True, False])
+def test_core_plans_through_door(msgs, smooth):
+    core = PlannerCore(PlannerSettings(smooth=smooth))
+    log = core.set_map(map_msg(msgs, DOOR_MAP, resolution=0.1, frame_id="world"))
+    assert "10x5" in log and "'world'" in log
+    core.set_start(0.05, 0.05)  # cell (0, 0)
+    outcome = core.plan_to(0.95, 0.45)  # cell (4, 9)
+    assert outcome.message is not None, outcome.log
+    poses = outcome.message.poses
+    assert outcome.message.header.frame_id == "world"
+    first, last = poses[0].pose.position, poses[-1].pose.position
+    assert (first.x, first.y) == pytest.approx((0.05, 0.05))
+    assert (last.x, last.y) == pytest.approx((0.95, 0.45))
+    # Where the path crosses the wall's centre line (y = 0.25), it must be inside the
+    # door (x between 0.4 and 0.6). Checked on segments, so smoothing can't hide it.
+    crossings = []
+    for a, b in zip(poses, poses[1:], strict=False):
+        (xa, ya), (xb, yb) = (
+            (a.pose.position.x, a.pose.position.y),
+            (b.pose.position.x, b.pose.position.y),
+        )
+        if min(ya, yb) <= 0.25 <= max(ya, yb) and ya != yb:
+            crossings.append(xa + (0.25 - ya) * (xb - xa) / (yb - ya))
+    assert crossings
+    assert all(0.4 <= x <= 0.6 for x in crossings), crossings
+    if smooth:
+        assert len(poses) < len(outcome.result.path)
+
+
+def test_core_robot_radius_seals_the_door(msgs):
+    # The door is 0.2 m wide; a robot of radius 0.12 m cannot pass.
+    for radius, passes in ((0.0, True), (0.12, False)):
+        core = PlannerCore(PlannerSettings(robot_radius=radius))
+        core.set_map(map_msg(msgs, DOOR_MAP, resolution=0.1))
+        core.set_start(0.45, 0.05)
+        outcome = core.plan_to(0.45, 0.45)
+        assert (outcome.message is not None) is passes, outcome.log
+    assert "planning failed" in outcome.log
+
+
+def test_core_with_theta_star(msgs):
+    core = PlannerCore(PlannerSettings(algorithm="theta"))
+    core.set_map(map_msg(msgs, np.zeros((10, 10)), resolution=1.0))
+    core.set_start(0.5, 0.5)
+    outcome = core.plan_to(9.5, 6.5)
+    assert len(outcome.message.poses) == 2  # one straight segment
+
+
+def test_settings_validation():
+    with pytest.raises(ValueError, match="algorithm"):
+        PlannerSettings(algorithm="rrt")
+    with pytest.raises(ValueError, match="connectivity"):
+        PlannerSettings(connectivity=6)
+    with pytest.raises(ValueError, match="robot_radius"):
+        PlannerSettings(robot_radius=-1)
+
+
+# --- end to end with real ROS 2 --------------------------------------------------
+
+
+@pytest.mark.skipif(not HAVE_ROS, reason="needs a sourced ROS 2 installation")
+def test_node_end_to_end(msgs):  # pragma: no cover - runs in the ROS CI job
+    import rclpy
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+
+    from gridplan.ros_node import _make_node_class
+
+    rclpy.init()
+    try:
+        planner = _make_node_class()()
+        helper = rclpy.create_node("gridplan_test_helper")
+        map_qos = QoSProfile(
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            reliability=ReliabilityPolicy.RELIABLE,
+        )
+        map_pub = helper.create_publisher(msgs.OccupancyGrid, "map", map_qos)
+        start_pub = helper.create_publisher(msgs.PoseWithCovarianceStamped, "initialpose", 10)
+        goal_pub = helper.create_publisher(msgs.PoseStamped, "goal_pose", 10)
+        received = []
+        helper.create_subscription(msgs.Path, "plan", received.append, 10)
+        executor = SingleThreadedExecutor()
+        executor.add_node(planner)
+        executor.add_node(helper)
+
+        def spin_until(condition, timeout=10.0):
+            deadline = helper.get_clock().now().nanoseconds + timeout * 1e9
+            while not condition() and helper.get_clock().now().nanoseconds < deadline:
+                executor.spin_once(timeout_sec=0.1)
+            return condition()
+
+        map_pub.publish(map_msg(msgs, DOOR_MAP, resolution=0.1))
+        assert spin_until(lambda: planner.core.planning_grid is not None)
+        start = msgs.PoseWithCovarianceStamped()
+        start.pose.pose.position.x, start.pose.pose.position.y = 0.05, 0.05
+        start_pub.publish(start)
+        assert spin_until(lambda: planner.core.start is not None)
+        goal = msgs.PoseStamped()
+        goal.pose.position.x, goal.pose.position.y = 0.95, 0.45
+        goal_pub.publish(goal)
+        assert spin_until(lambda: bool(received)), "no /plan message received"
+        path = received[0]
+        assert path.header.frame_id == "map"
+        last = path.poses[-1].pose.position
+        assert (last.x, last.y) == pytest.approx((0.95, 0.45))
+    finally:
+        rclpy.try_shutdown()

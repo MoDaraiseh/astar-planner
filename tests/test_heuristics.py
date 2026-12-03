@@ -50,7 +50,7 @@ def test_ordering_on_a_diagonal_offset():
 
 
 def admissibility_cases():
-    for connectivity in Connectivity:
+    for connectivity in (Connectivity.FOUR, Connectivity.EIGHT):
         for name in sorted(ADMISSIBLE[connectivity]):
             yield pytest.param(name, connectivity, id=f"{name}-{connectivity.name}")
 

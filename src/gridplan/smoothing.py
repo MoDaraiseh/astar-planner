@@ -70,6 +70,8 @@ def line_of_sight(grid: OccupancyGrid, a: Cell, b: Cell) -> bool:
     Raises:
         ValueError: If ``a`` or ``b`` is outside the grid.
     """
+    if len(grid.shape) != 2:
+        raise ValueError("line_of_sight supports 2D grids only")
     for cell in (a, b):
         if not grid.in_bounds(cell):
             raise ValueError(f"{cell} is outside the grid of shape {grid.shape}")

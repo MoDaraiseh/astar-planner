@@ -1,0 +1,186 @@
+"""A ROS 2 global-planner node built on gridplan.
+
+Topics:
+
+* subscribes ``/map`` (``nav_msgs/OccupancyGrid``, transient-local, like map_server)
+* subscribes ``/initialpose`` (``geometry_msgs/PoseWithCovarianceStamped``, RViz "2D Pose Estimate")
+* subscribes ``/goal_pose`` (``geometry_msgs/PoseStamped``, RViz "2D Goal Pose")
+* publishes ``/plan`` (``nav_msgs/Path``)
+
+Parameters: ``algorithm`` (astar | dijkstra | greedy | theta), ``connectivity``
+(4 | 8), ``robot_radius`` (m), ``smooth`` (bool), ``occupied_threshold`` (0..100),
+``unknown_is_occupied`` (bool).
+
+Run (inside a sourced ROS 2 environment, with gridplan installed)::
+
+    gridplan-ros-planner --ros-args -p robot_radius:=0.2 -p algorithm:=theta
+
+All logic lives in :class:`PlannerCore`, which has no rclpy dependency and is
+unit-tested on its own; :class:`PlannerNode` only wires topics to it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from gridplan.grid import Cell, Connectivity, OccupancyGrid
+from gridplan.inflation import inflate
+from gridplan.ros import grid_from_msg, path_to_msg, world_to_cell
+from gridplan.search import ALGORITHMS, SearchResult, plan
+from gridplan.smoothing import smooth_path
+
+
+@dataclass
+class PlannerSettings:
+    """Node parameters, with their defaults."""
+
+    algorithm: str = "astar"
+    connectivity: int = 8
+    robot_radius: float = 0.0
+    smooth: bool = True
+    occupied_threshold: int = 50
+    unknown_is_occupied: bool = True
+
+    def __post_init__(self) -> None:
+        if self.algorithm not in ALGORITHMS:
+            raise ValueError(f"algorithm must be one of {ALGORITHMS}, got {self.algorithm!r}")
+        if self.connectivity not in (4, 8):
+            raise ValueError(f"connectivity must be 4 or 8, got {self.connectivity}")
+        if self.robot_radius < 0:
+            raise ValueError(f"robot_radius must be non-negative, got {self.robot_radius}")
+
+
+@dataclass
+class PlanOutcome:
+    """Result of a planning request: the message to publish (if any) and a log line."""
+
+    message: Any | None
+    log: str
+    result: SearchResult | None = None
+
+
+@dataclass
+class PlannerCore:
+    """ROS-independent planning logic: map in, start/goal in, path message out."""
+
+    settings: PlannerSettings = field(default_factory=PlannerSettings)
+    grid: OccupancyGrid | None = None
+    planning_grid: OccupancyGrid | None = None
+    frame_id: str = "map"
+    start: tuple[float, float] | None = None
+
+    def set_map(self, msg: Any) -> str:
+        """Store a new map (inflated by the robot radius); return a log line."""
+        self.grid = grid_from_msg(
+            msg,
+            occupied_threshold=self.settings.occupied_threshold,
+            unknown_is_occupied=self.settings.unknown_is_occupied,
+        )
+        self.frame_id = msg.header.frame_id or "map"
+        if self.settings.robot_radius > 0:
+            self.planning_grid = inflate(self.grid, self.settings.robot_radius)
+        else:
+            self.planning_grid = self.grid
+        rows, cols = self.grid.shape
+        return f"map {cols}x{rows} @ {self.grid.resolution} m/cell in frame '{self.frame_id}'"
+
+    def set_start(self, x: float, y: float) -> None:
+        """Remember the robot's position (world coordinates)."""
+        self.start = (x, y)
+
+    def plan_to(self, x: float, y: float, stamp: Any = None) -> PlanOutcome:
+        """Plan from the stored start to world point ``(x, y)``."""
+        if self.planning_grid is None:
+            return PlanOutcome(None, "no map received yet")
+        if self.start is None:
+            return PlanOutcome(None, "no start pose received yet (publish /initialpose)")
+        try:
+            start = world_to_cell(self.planning_grid, *self.start)
+            goal = world_to_cell(self.planning_grid, x, y)
+        except ValueError as error:
+            return PlanOutcome(None, f"cannot plan: {error}")
+        result = plan(
+            self.settings.algorithm,
+            self.planning_grid,
+            start,
+            goal,
+            connectivity=Connectivity(self.settings.connectivity),
+        )
+        if not result.success:
+            return PlanOutcome(None, f"planning failed: {result.status.value}", result)
+        path: list[Cell] = result.path
+        if self.settings.smooth and self.settings.algorithm != "theta":
+            path = smooth_path(self.planning_grid, path)
+        msg = path_to_msg(self.planning_grid, path, frame_id=self.frame_id, stamp=stamp)
+        length = result.cost * self.planning_grid.resolution
+        log = (
+            f"{self.settings.algorithm}: {len(path)} poses, ~{length:.2f} m, "
+            f"{result.nodes_expanded} expanded in {result.runtime_s * 1e3:.1f} ms"
+        )
+        return PlanOutcome(msg, log, result)
+
+
+def _make_node_class() -> type:
+    """Build the rclpy node class (deferred so importing this module needs no ROS)."""
+    from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+    from nav_msgs.msg import OccupancyGrid as OccupancyGridMsg
+    from nav_msgs.msg import Path
+    from rclpy.node import Node
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+
+    class PlannerNode(Node):
+        """Wires ROS topics and parameters to a :class:`PlannerCore`."""
+
+        def __init__(self) -> None:
+            super().__init__("gridplan_planner")
+            defaults = PlannerSettings()
+            params = {
+                name: self.declare_parameter(name, getattr(defaults, name)).value
+                for name in PlannerSettings.__dataclass_fields__
+            }
+            self.core = PlannerCore(PlannerSettings(**params))
+            map_qos = QoSProfile(
+                depth=1,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                reliability=ReliabilityPolicy.RELIABLE,
+            )
+            self.create_subscription(OccupancyGridMsg, "map", self._on_map, map_qos)
+            self.create_subscription(PoseWithCovarianceStamped, "initialpose", self._on_start, 10)
+            self.create_subscription(PoseStamped, "goal_pose", self._on_goal, 10)
+            self.plan_pub = self.create_publisher(Path, "plan", 10)
+            self.get_logger().info(f"gridplan planner ready: {self.core.settings}")
+
+        def _on_map(self, msg: Any) -> None:
+            self.get_logger().info(self.core.set_map(msg))
+
+        def _on_start(self, msg: Any) -> None:
+            position = msg.pose.pose.position
+            self.core.set_start(position.x, position.y)
+
+        def _on_goal(self, msg: Any) -> None:
+            position = msg.pose.position
+            stamp = self.get_clock().now().to_msg()
+            outcome = self.core.plan_to(position.x, position.y, stamp=stamp)
+            if outcome.message is None:
+                self.get_logger().warning(outcome.log)
+                return
+            self.plan_pub.publish(outcome.message)
+            self.get_logger().info(outcome.log)
+
+    return PlannerNode
+
+
+def main(args: list[str] | None = None) -> None:
+    """Entry point for ``gridplan-ros-planner``."""
+    import rclpy
+
+    rclpy.init(args=args)
+    node = _make_node_class()()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()

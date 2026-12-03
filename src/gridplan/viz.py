@@ -24,6 +24,7 @@ from numpy.typing import NDArray
 
 from gridplan.dstar_lite import NavigationResult
 from gridplan.grid import Cell, OccupancyGrid
+from gridplan.grid3d import Cell3D, VoxelGrid
 from gridplan.search import SearchResult, SearchTrace, path_cost
 
 COLORS: dict[str, str] = {
@@ -296,6 +297,61 @@ def plot_navigation(
         handlelength=1.2,
         columnspacing=1.2,
     )
+    return ax
+
+
+def plot_result_3d(
+    grid: VoxelGrid,
+    result: SearchResult,
+    start: Cell3D,
+    goal: Cell3D,
+    *,
+    ax: Axes | None = None,
+    title: str | None = None,
+) -> Axes:
+    """Draw a 3D search: translucent obstacle voxels, the path, start and goal.
+
+    Axes: x = column, y = row, z = layer (up). Voxel ``(layer, row, col)`` spans
+    ``[col, col+1] x [row, row+1] x [layer, layer+1]``, so the path runs through
+    voxel centres at ``+0.5``.
+    """
+    if ax is None:
+        import matplotlib.pyplot as plt  # lazy, as in _new_axes
+
+        fig = plt.figure(figsize=(8, 6.5))
+        # computed_zorder=False: draw in call order, so the path stays on top of the
+        # voxels instead of being depth-sorted behind them.
+        ax = fig.add_subplot(projection="3d", computed_zorder=False)
+    filled = grid.occupied.transpose(2, 1, 0)  # (layer, row, col) -> (x=col, y=row, z=layer)
+    obstacle_rgba = (*mcolors.to_rgb(COLORS["obstacle"]), 0.10)
+    ax.voxels(filled, facecolors=obstacle_rgba, edgecolor=(0, 0, 0, 0.05), zorder=1)
+    if result.path:
+        layers, rows, cols = (np.array(axis) + 0.5 for axis in zip(*result.path, strict=True))
+        ax.plot(cols, rows, layers, color=COLORS["path"], linewidth=3, zorder=10)
+    for cell, name, marker, size in ((start, "start", "o", 60), (goal, "goal", "*", 140)):
+        layer, row, col = cell
+        ax.scatter(
+            [col + 0.5],
+            [row + 0.5],
+            [layer + 0.5],
+            color=COLORS[name],
+            marker=marker,
+            s=size,
+            edgecolors="white",
+            depthshade=False,
+            zorder=11,
+        )
+    ax.set_xlabel("col")
+    ax.set_ylabel("row")
+    ax.set_zlabel("layer")
+    ax.set_title(title if title is not None else summarize(result), loc="left", fontsize=11)
+    handles = [
+        Patch(facecolor=obstacle_rgba, edgecolor="#c4c4c4", label="obstacle"),
+        Line2D([], [], color=COLORS["path"], linewidth=2.5, label="path"),
+        Line2D([], [], marker="o", color=COLORS["start"], markersize=8, ls="none", label="start"),
+        Line2D([], [], marker="*", color=COLORS["goal"], markersize=12, ls="none", label="goal"),
+    ]
+    ax.legend(handles=handles, loc="upper right", frameon=False, fontsize=9)
     return ax
 
 
