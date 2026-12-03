@@ -225,3 +225,31 @@ def test_2d_only_algorithms_reject_voxels():
         DStarLite(grid, (0, 0, 0), (1, 1, 1))
     with pytest.raises(ValueError, match="2D"):
         smooth_path(grid, [(0, 0, 0), (0, 0, 1), (0, 1, 1)])
+
+
+# --- metadata and validation ----------------------------------------------------
+
+
+def test_from_layers_keeps_the_origin_and_rejects_mixed_resolutions():
+    bottom = OccupancyGrid(np.zeros((2, 2), dtype=bool), resolution=0.1, origin=(10.0, -4.0))
+    top = OccupancyGrid(np.zeros((2, 2), dtype=bool), resolution=0.1, origin=(10.0, -4.0))
+    stacked = VoxelGrid.from_layers([bottom, top])
+    assert stacked.origin == (10.0, -4.0, 0.0)
+    assert stacked.resolution == 0.1
+    with pytest.raises(ValueError, match="same resolution"):
+        VoxelGrid.from_layers([bottom, OccupancyGrid.empty(2, 2)])
+
+
+def test_layer_index_is_validated():
+    grid = VoxelGrid.empty(3, 4, 5)
+    with pytest.raises(IndexError, match="layer"):
+        grid.layer(-1)
+    with pytest.raises(IndexError, match="layer"):
+        grid.layer(3)
+
+
+def test_random_voxel_grid_rejects_out_of_bounds_keep_free():
+    with pytest.raises(ValueError, match="keep_free"):
+        random_voxel_grid((3, 3, 3), 1.0, seed=0, keep_free=[(-1, 0, 0)])
+    with pytest.raises(ValueError, match="keep_free"):
+        random_voxel_grid((3, 3, 3), 1.0, seed=0, keep_free=[(0, 0)])

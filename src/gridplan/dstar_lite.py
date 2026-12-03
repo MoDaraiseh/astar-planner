@@ -30,6 +30,7 @@ from __future__ import annotations
 import heapq
 import itertools
 import math
+import operator
 import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
@@ -42,6 +43,7 @@ from gridplan.grid import (
     Connectivity,
     OccupancyGrid,
     adjacent_cells,
+    check_connectivity,
     free_neighbors,
 )
 from gridplan.heuristics import Heuristic, default_heuristic
@@ -89,10 +91,12 @@ class DStarLite:
             raise ValueError("D* Lite supports 2D grids only")
         if getattr(grid, "is_cost_aware", False):
             raise ValueError("D* Lite does not support cost-aware grids yet")
-        for name, cell in (("start", start), ("goal", goal)):
-            if not grid.in_bounds(cell):
-                raise ValueError(f"{name} {cell} is outside the grid of shape {grid.shape}")
+        check_connectivity(connectivity, 2)
+        shape = grid.shape
+        start = _check_cell(shape, start, "start")
+        goal = _check_cell(shape, goal, "goal")
         self._occupied = np.array(grid.occupied, dtype=bool)  # our own mutable copy
+        self._shape = shape
         self._resolution, self._origin = grid.resolution, grid.origin
         self._connectivity = connectivity
         self._h = heuristic if heuristic is not None else default_heuristic(connectivity)
@@ -131,11 +135,9 @@ class DStarLite:
 
     def move_start(self, new_start: Cell) -> None:
         """Tell the planner the robot has moved to ``new_start``."""
-        rows, cols = self._occupied.shape
-        if not (0 <= new_start[0] < rows and 0 <= new_start[1] < cols):
-            raise ValueError(f"start {new_start} is outside the grid")
-        self._km += self._h(self.start, new_start)
-        self.start = new_start
+        row, col = _check_cell(self._shape, new_start, "start")
+        self._km += self._h(self.start, (row, col))
+        self.start = (row, col)
 
     def update_cells(self, changes: Mapping[Cell, bool]) -> None:
         """Apply map changes (``cell -> occupied``) and mark affected cells inconsistent.
@@ -144,14 +146,19 @@ class DStarLite:
         of diagonal moves *past* it (corner-cutting). All of those moves start
         at the cell itself or one of its neighbours, so those are the cells whose
         ``rhs`` is recomputed.
+
+        Raises:
+            ValueError: If a cell is outside the grid. Numpy would otherwise
+                wrap a negative index and change a completely different cell.
         """
         affected: set[Cell] = set()
         for cell, occupied in changes.items():
-            if self._occupied[cell] == occupied:
+            row, col = _check_cell(self._shape, cell)
+            if self._occupied[row, col] == occupied:
                 continue
-            self._occupied[cell] = occupied
-            affected.add(cell)
-            affected.update(adjacent_cells(self._occupied.shape, cell, Connectivity.EIGHT))
+            self._occupied[row, col] = occupied
+            affected.add((row, col))
+            affected.update(adjacent_cells(self._shape, (row, col), Connectivity.EIGHT))
         for cell in affected:
             self._update_vertex(cell)
 
@@ -260,7 +267,7 @@ class DStarLite:
     def _predecessors(self, cell: Cell) -> Iterator[Cell]:
         # Moves are symmetric, so any cell that could move into `cell` is adjacent
         # to it. Including blocked ones is harmless: their rhs is simply INF.
-        return adjacent_cells(self._occupied.shape, cell, self._connectivity)
+        return adjacent_cells(self._shape, cell, self._connectivity)
 
     def _extract_path(self) -> list[Cell]:
         """Follow the cheapest successor from the start until the goal."""
@@ -308,6 +315,24 @@ class DStarLite:
         key, _, cell = heapq.heappop(self._heap)
         del self._open[cell]
         return key, cell
+
+
+def _check_cell(shape: tuple[int, int], cell: Cell, name: str = "cell") -> Cell:
+    """Validate ``cell`` as two integers inside ``shape`` and return it as a tuple.
+
+    A raw numpy index would accept a float (``TypeError`` deep in the search) and
+    silently wrap a negative one, blocking a completely different cell.
+
+    Raises:
+        ValueError: If ``cell`` is not a pair of integers inside the grid.
+    """
+    try:
+        row, col = (operator.index(value) for value in cell)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} {cell!r} is not a cell of two integers") from exc
+    if not (0 <= row < shape[0] and 0 <= col < shape[1]):
+        raise ValueError(f"{name} {cell} is outside the grid of shape {shape}")
+    return row, col
 
 
 def _result(
@@ -369,6 +394,10 @@ def navigate(
     """
     if planner not in ("dstar", "astar"):
         raise ValueError(f"planner must be 'dstar' or 'astar', got {planner!r}")
+    if not (math.isfinite(sensor_range) and sensor_range >= 0):
+        raise ValueError(f"sensor_range must be finite and non-negative, got {sensor_range!r}")
+    if known is not None and known.shape != true_grid.shape:
+        raise ValueError(f"known map shape {known.shape} != true_grid shape {true_grid.shape}")
     known_arr = np.zeros(true_grid.shape, dtype=bool) if known is None else known.occupied.copy()
     dstar = None
     if planner == "dstar":

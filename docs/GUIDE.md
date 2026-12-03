@@ -119,6 +119,58 @@ The gray inflation zone closes the 0.4 m gaps between shelf units, so a robot wi
 a 0.25 m radius has to go around the outer aisle. Its path costs 133.7 instead of
 116.5 for a point robot.
 
+## Large maps and blocked endpoints
+
+Two practical problems come up before a search even starts, and
+`gridplan.preprocess` handles both.
+
+A Nav2 costmap at 0.05 m per cell has 400 cells per metre, so planning on it is slow
+and mostly redundant. `downsample` coarsens a map by an integer factor
+conservatively: a coarse cell is an obstacle if **any** cell it covers is one, so a
+coarse path is still collision-free on the fine map. Costs take the maximum of the
+covered cells; the origin is kept and the resolution is multiplied by the factor,
+so cell indices still describe the same world area.
+
+```python
+from gridplan import astar, downsample
+from gridplan.maps import load_png
+
+grid = load_png("maps/warehouse.png", resolution=0.1)  # 60 x 90 cells, 0.1 m each
+coarse = downsample(grid, 3)  # 20 x 30 cells, 0.3 m each
+print(coarse.shape, round(coarse.resolution, 1))  # (20, 30) 0.3
+
+result = astar(coarse, (1, 1), (18, 28))
+print(result.status.value, round(result.cost * coarse.resolution, 1))  # success 12.8
+
+fine = astar(grid, (1, 1), (58, 88))
+print(result.nodes_expanded, fine.nodes_expanded)  # 232 1283
+```
+
+The coarse path is a little longer (12.8 m against 11.6 m) because obstacles are
+conservative, and it expands about 5x fewer cells. Plan on the coarse map, then
+scale the path back (`row * factor, col * factor`) and smooth or re-check it on the
+fine map.
+
+Inflation, or a costmap update, can also leave the start or goal inside an obstacle:
+the planner then answers `START_INVALID`/`GOAL_INVALID` even though free space is
+right next door. `nearest_free` returns the closest free cell, measured in metres,
+with a deterministic tie-break, and `None` if there is none within `max_distance`:
+
+```python
+from gridplan import astar, inflate, nearest_free
+from gridplan.grid import OccupancyGrid
+
+base = OccupancyGrid.empty(7, 7)
+occupied = base.occupied.copy()
+occupied[3, 3] = True
+inflated = inflate(OccupancyGrid(occupied), 1.0)  # blocks the 3x3 around the obstacle
+
+print(astar(inflated, (3, 3), (6, 6)).status.value)  # start_invalid
+snapped = nearest_free(inflated, (3, 3), max_distance=2.5)  # metres
+print(snapped)  # (1, 3)
+print(astar(inflated, snapped, (6, 6)).status.value)  # success
+```
+
 ## Cost-aware planning
 
 Inflation is a hard limit: the robot either fits through a gap or it doesn't. Often
@@ -181,6 +233,12 @@ free, matching the planners' no-corner-cutting rule.
 For a robot with a radius, smooth against the **inflated** grid. Inflation checks
 clearance at cell centres, but a straight segment can pass up to about 0.71 cells
 from one; add that much to the radius if you need strict clearance everywhere.
+
+`smooth_path` checks the path against the grid it is given and raises `ValueError`
+if a cell is blocked or a segment crosses an obstacle, so a path planned on the
+plain map cannot silently be smoothed against the inflated one. Pass the grid the
+path was planned on: the inflated grid when you planned on it, otherwise the plain
+one.
 
 ![Smoothed path](images/open_field_smoothed.png)
 

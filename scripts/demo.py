@@ -12,6 +12,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -78,10 +79,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def load_map(args: argparse.Namespace) -> tuple[OccupancyGrid, Cell | None, Cell | None]:
-    """Load or generate the map, with any start/goal given by flags or the file."""
+    """Load or generate the map, with any start/goal given by flags or the file.
+
+    Raises:
+        ValueError: If the map has no free cell (e.g. ``--random`` with
+            ``--density 1.0``), so a full map is reported instead of a traceback.
+    """
     file_start = file_goal = None
     if args.random is not None:
         grid = random_grid(args.random, args.density, args.seed)
+        if grid.occupied.all():
+            raise ValueError("the generated map has no free cells; lower --density")
         corners = corner_endpoints(grid)
         grid = random_grid(args.random, args.density, args.seed, keep_free=corners)
     elif args.map.suffix.lower() == ".png":
@@ -125,8 +133,34 @@ def report(args: argparse.Namespace, result: SearchResult) -> None:
     print(f"runtime        {result.runtime_s * 1e3:.2f} ms")
 
 
+def heuristic_warning(
+    heuristic: str | None, algorithm: str, connectivity: Connectivity
+) -> str | None:
+    """The reason ``heuristic`` may return a longer path, or ``None`` if it is admissible."""
+    if heuristic is None:
+        return None
+    if algorithm == "theta":
+        if heuristic in ("manhattan", "octile"):
+            return f"{heuristic} can overestimate an any-angle path; Theta* defaults to euclidean"
+        return None
+    if is_admissible(heuristic, connectivity):
+        return None
+    return f"{heuristic} is not admissible with {connectivity.value}-connectivity"
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not (math.isfinite(args.weight) and args.weight >= 0):
+        parser.error(f"--weight must be finite and non-negative, got {args.weight}")
+    if not (math.isfinite(args.robot_radius) and args.robot_radius >= 0):
+        parser.error(f"--robot-radius must be finite and non-negative, got {args.robot_radius}")
+    if not (math.isfinite(args.cost_weight) and args.cost_weight >= 0):
+        parser.error(f"--cost-weight must be finite and non-negative, got {args.cost_weight}")
+    if not (math.isfinite(args.resolution) and args.resolution > 0):
+        parser.error(f"--resolution must be positive and finite, got {args.resolution}")
+    if not 0.0 <= args.density <= 1.0:
+        parser.error(f"--density must be in [0, 1], got {args.density}")
     if args.no_show:
         matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -134,14 +168,15 @@ def main(argv: list[str] | None = None) -> int:
     from gridplan.viz import animate_search, plot_result
 
     connectivity = Connectivity(args.conn)
-    if args.heuristic and not is_admissible(args.heuristic, connectivity):
-        print(
-            f"warning: {args.heuristic} is not admissible with {args.conn}-connectivity; "
-            "the path may not be optimal",
-            file=sys.stderr,
-        )
+    warning = heuristic_warning(args.heuristic, args.algo, connectivity)
+    if warning:
+        print(f"warning: {warning}; the path may not be optimal", file=sys.stderr)
 
-    grid, start, goal = load_map(args)
+    try:
+        grid, start, goal = load_map(args)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     if args.cost_weight > 0:
         grid = grid.with_costs(proximity_costs(grid, args.cost_radius), args.cost_weight)
     inflated = build_planning_grid(args, grid)
@@ -183,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.save is not None:
         args.save.parent.mkdir(parents=True, exist_ok=True)
-    if args.animate:
+    if args.animate and result.trace is not None and result.trace.expanded:
         anim = animate_search(
             grid,
             result,
@@ -197,6 +232,7 @@ def main(argv: list[str] | None = None) -> int:
             anim.save(args.save, writer="pillow", fps=20)
             print(f"saved          {args.save}")
     else:
+        # An invalid endpoint has an empty trace, so it is plotted instead of animated.
         ax = plot_result(grid, result, start, goal, inflated=inflated, smoothed=smoothed)
         if args.save is not None:
             ax.figure.savefig(args.save, dpi=120, bbox_inches="tight")

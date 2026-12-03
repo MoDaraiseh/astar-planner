@@ -45,11 +45,16 @@ def inflate(
         The inflated grid, with the same ``resolution``, ``origin`` and costs.
 
     Raises:
-        ValueError: If ``robot_radius`` is negative.
+        ValueError: If ``robot_radius`` is negative or not finite.
     """
-    if robot_radius < 0:
-        raise ValueError(f"robot_radius must be non-negative, got {robot_radius}")
-    footprint = inflation_footprint(robot_radius / grid.resolution)
+    if not (math.isfinite(robot_radius) and robot_radius >= 0):
+        raise ValueError(f"robot_radius must be finite and non-negative, got {robot_radius}")
+    rows, cols = grid.shape
+    # No cell can be farther than the grid diagonal from an obstacle, so a
+    # larger radius blocks exactly the same cells. Clamping keeps the kernel
+    # (and the runtime, which is O(cells x footprint)) bounded for huge robots.
+    radius_cells = min(robot_radius / grid.resolution, math.hypot(rows, cols))
+    footprint = inflation_footprint(radius_cells)
     occupied = _dilate(grid.occupied, footprint, pad_value=border_is_obstacle)
     return grid.with_occupied(occupied)  # keeps resolution, origin and costs
 
@@ -61,8 +66,8 @@ def inflation_footprint(radius_cells: float) -> NDArray[np.bool_]:
     ``kernel[k + dr, k + dc]`` is True if a robot centred at offset ``(dr, dc)``
     would overlap the obstacle (``k`` is the kernel's half-width).
     """
-    if radius_cells < 0:
-        raise ValueError(f"radius_cells must be non-negative, got {radius_cells}")
+    if not (math.isfinite(radius_cells) and radius_cells >= 0):
+        raise ValueError(f"radius_cells must be finite and non-negative, got {radius_cells}")
     half = math.ceil(radius_cells + 0.5)  # beyond this offset even the nearest edge is too far
     offsets = np.arange(-half, half + 1)
     d_row, d_col = np.meshgrid(offsets, offsets, indexing="ij")
@@ -80,8 +85,8 @@ def obstacle_distance(grid: OccupancyGrid, max_distance: float) -> NDArray[np.fl
     Obstacle cells get 0; cells farther than ``max_distance`` get ``inf``.
     Cost is O(cells x offsets within max_distance), like inflation.
     """
-    if max_distance < 0:
-        raise ValueError(f"max_distance must be non-negative, got {max_distance}")
+    if not (math.isfinite(max_distance) and max_distance >= 0):
+        raise ValueError(f"max_distance must be finite and non-negative, got {max_distance}")
     radius_cells = max_distance / grid.resolution
     half = math.ceil(radius_cells + 0.5)
     rows, cols = grid.shape
@@ -112,10 +117,10 @@ def proximity_costs(
         radius: How far (metres) obstacles cast a cost.
         decay: How quickly the cost falls off within that radius.
     """
-    if radius <= 0:
-        raise ValueError(f"radius must be positive, got {radius}")
-    if decay < 0:
-        raise ValueError(f"decay must be non-negative, got {decay}")
+    if not (math.isfinite(radius) and radius > 0):
+        raise ValueError(f"radius must be positive and finite, got {radius}")
+    if not (math.isfinite(decay) and decay >= 0):
+        raise ValueError(f"decay must be finite and non-negative, got {decay}")
     distance = obstacle_distance(grid, radius)
     costs = np.exp(-decay * distance / radius)  # exp(-inf) = 0 beyond the radius
     costs[distance > radius] = 0.0

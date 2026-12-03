@@ -50,7 +50,7 @@ def parse_ascii(text: str) -> GridMap:
         ValueError: On an empty map, rows of different lengths, an unknown
             character, or more than one ``S`` or ``G``.
     """
-    lines = text.strip("\n").splitlines()
+    lines = text.strip("\r\n").splitlines()  # CRLF text from a pipe or HTTP: drop both chars
     if not lines or not lines[0]:
         raise ValueError("map is empty")
     width = len(lines[0])
@@ -79,8 +79,24 @@ def _parse_cell(char: str, cell: Cell, occupied: NDArray[np.bool_], markers: dic
 
 
 def to_ascii(grid_map: GridMap) -> str:
-    """Render a map in the ASCII format; the inverse of :func:`parse_ascii`."""
-    chars = np.where(grid_map.grid.occupied, OBSTACLE, FREE)
+    """Render a map in the ASCII format; the inverse of :func:`parse_ascii`.
+
+    Raises:
+        ValueError: If the start or goal is outside the grid, sits on an
+            obstacle, or both markers name the same cell. Writing either would
+            silently erase an obstacle (or lose a marker) on the round trip.
+    """
+    grid = grid_map.grid
+    for name, cell in (("start", grid_map.start), ("goal", grid_map.goal)):
+        if cell is None:
+            continue
+        if not grid.in_bounds(cell):
+            raise ValueError(f"{name} {cell} is outside the grid of shape {grid.shape}")
+        if not grid.is_free(cell):
+            raise ValueError(f"{name} {cell} is on an obstacle")
+    if grid_map.start is not None and grid_map.start == grid_map.goal:
+        raise ValueError(f"start and goal are the same cell {grid_map.start}")
+    chars = np.where(grid.occupied, OBSTACLE, FREE)
     if grid_map.start is not None:
         chars[grid_map.start] = START
     if grid_map.goal is not None:
@@ -89,8 +105,8 @@ def to_ascii(grid_map: GridMap) -> str:
 
 
 def load_ascii(path: str | Path) -> GridMap:
-    """Load an ASCII map file."""
-    return parse_ascii(Path(path).read_text(encoding="utf-8"))
+    """Load an ASCII map file (UTF-8, with or without a BOM)."""
+    return parse_ascii(Path(path).read_text(encoding="utf-8-sig"))
 
 
 def save_ascii(grid_map: GridMap, path: str | Path) -> None:
@@ -116,19 +132,27 @@ def load_png(path: str | Path, threshold: float = 0.5, resolution: float = 1.0) 
 
 
 def image_to_gray(image: NDArray) -> NDArray[np.floating]:
-    """Convert a gray, RGB or RGBA image array to gray levels in [0, 1]."""
-    pixels = np.asarray(image, dtype=float)
-    if np.issubdtype(np.asarray(image).dtype, np.integer):
-        pixels = pixels / 255.0
+    """Convert a gray, RGB or RGBA image array to gray levels in [0, 1].
+
+    Integer images are scaled by their dtype's maximum, so 16-bit images are
+    normalised by 65535 rather than 255 (which used to return levels far above
+    1 and turn near-black pixels into "free").
+    """
+    source = np.asarray(image)
+    pixels = np.asarray(source, dtype=float)
+    if np.issubdtype(source.dtype, np.integer):
+        pixels = pixels / np.iinfo(source.dtype).max
     if pixels.ndim == 2:
-        return pixels
+        levels: NDArray[np.floating] = np.clip(pixels, 0.0, 1.0)
+        return levels
     if pixels.ndim != 3 or pixels.shape[2] not in (3, 4):
         raise ValueError(f"unsupported image shape {pixels.shape}")
-    gray: NDArray[np.floating] = np.asarray(pixels[..., :3] @ _LUMA_WEIGHTS, dtype=float)
+    gray = pixels[..., :3] @ _LUMA_WEIGHTS
     if pixels.shape[2] == 4:  # composite over white: transparent = free
         alpha = pixels[..., 3]
         gray = gray * alpha + (1.0 - alpha)
-    return gray
+    levels = np.clip(gray, 0.0, 1.0)  # the luma weights sum to 0.9999999999999999
+    return levels
 
 
 def save_png(grid: OccupancyGrid, path: str | Path) -> None:
@@ -172,7 +196,13 @@ def random_grid(
     rng = np.random.default_rng(seed)
     occupied = rng.random(shape) < density
     for cell in keep_free:
-        occupied[cell] = False
+        try:
+            row, col = cell
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"keep_free entries must be (row, col) cells, got {cell!r}") from exc
+        if not (0 <= row < shape[0] and 0 <= col < shape[1]):
+            raise ValueError(f"keep_free cell {cell} is outside the grid of shape {shape}")
+        occupied[row, col] = False
     return OccupancyGrid(occupied)
 
 

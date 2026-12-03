@@ -9,7 +9,7 @@ from gridplan.heuristics import euclidean
 from gridplan.inflation import inflate
 from gridplan.maps import corner_endpoints
 from gridplan.search import astar, path_cost
-from gridplan.smoothing import line_of_sight, smooth_path, supercover_cells
+from gridplan.smoothing import line_of_sight, segment_cost, smooth_path, supercover_cells
 
 # --- supercover traversal -------------------------------------------------------
 
@@ -169,3 +169,31 @@ def test_smoothing_on_inflated_grid_stays_out_of_inflation_zone():
     smoothed = smooth_path(inflated, result.path)
     for a, b in zip(smoothed, smoothed[1:], strict=False):
         assert all(inflated.is_free(cell) for cell in supercover_cells(a, b))
+
+
+# --- smoothing another grid's path -------------------------------------------------
+
+
+def test_smooth_path_rejects_a_path_through_the_inflation_zone():
+    grid = grid_from_rows([".....", "..#..", "....."])
+    inflated = inflate(grid, 1.0)  # blocks the 3x3 around the obstacle
+    path = [(0, 0), (0, 1), (0, 2), (0, 3)]  # legal on the plain grid
+    assert all(grid.is_free(cell) for cell in path)
+    with pytest.raises(ValueError, match="blocked"):
+        smooth_path(inflated, path)
+
+
+def test_smooth_path_rejects_cells_outside_the_grid():
+    with pytest.raises(ValueError, match="outside"):
+        smooth_path(OccupancyGrid.empty(3, 3), [(0, 0), (-1, 0), (0, 1)])
+
+
+def test_smooth_path_rejects_a_two_cell_step_through_a_wall():
+    with pytest.raises(ValueError, match="line of sight"):
+        smooth_path(grid_from_rows([".#."]), [(0, 0), (0, 2)])
+
+
+def test_segment_cost_rejects_out_of_bounds_cells():
+    grid = OccupancyGrid.empty(3, 3).with_costs(np.zeros((3, 3)))
+    with pytest.raises(ValueError, match="outside"):
+        segment_cost(grid, (0, 0), (3, 0))

@@ -7,6 +7,7 @@ from gridplan.grid import Cell, Connectivity, OccupancyGrid
 from gridplan.grid3d import VoxelGrid, random_voxel_grid
 from gridplan.heuristics import HEURISTICS, default_heuristic, is_admissible
 from gridplan.inflation import inflate
+from gridplan.preprocess import downsample, nearest_free
 from gridplan.search import (
     Planner,
     SearchResult,
@@ -43,10 +44,12 @@ __all__ = [
     "best_first_search",
     "default_heuristic",
     "dijkstra",
+    "downsample",
     "greedy_best_first",
     "inflate",
     "is_admissible",
     "line_of_sight",
+    "nearest_free",
     "path_cost",
     "random_voxel_grid",
     "navigate",

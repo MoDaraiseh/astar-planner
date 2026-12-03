@@ -5,7 +5,7 @@ import pytest
 
 from conftest import grid_from_rows, random_test_grid
 from gridplan.grid import Connectivity, OccupancyGrid
-from gridplan.inflation import inflate, inflation_footprint
+from gridplan.inflation import inflate, inflation_footprint, obstacle_distance, proximity_costs
 from gridplan.search import SearchStatus, astar
 
 
@@ -167,3 +167,28 @@ def test_inflated_path_keeps_clearance():
     for r, c in result.path:
         gaps = np.maximum(np.abs(obstacles - (r, c)) - 0.5, 0.0)
         assert np.hypot(gaps[:, 0], gaps[:, 1]).min() >= radius
+
+
+# --- validation ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("radius", [float("nan"), float("inf")])
+def test_non_finite_radius_rejected(radius):
+    with pytest.raises(ValueError, match="robot_radius"):
+        inflate(OccupancyGrid.empty(3, 3), radius)
+
+
+def test_huge_radius_blocks_the_map_without_a_huge_kernel():
+    grid = random_test_grid(0, shape=(12, 12), density=0.05)
+    assert inflate(grid, 1e6).occupied.all()
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_non_finite_distance_and_cost_parameters_rejected(bad):
+    grid = OccupancyGrid.empty(3, 3)
+    with pytest.raises(ValueError, match="max_distance"):
+        obstacle_distance(grid, bad)
+    with pytest.raises(ValueError, match="radius"):
+        proximity_costs(grid, bad)
+    with pytest.raises(ValueError, match="decay"):
+        proximity_costs(grid, 1.0, decay=bad)

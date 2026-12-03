@@ -107,22 +107,50 @@ def smooth_path(grid: OccupancyGrid, path: Sequence[Cell]) -> list[Cell]:
 
     Returns:
         Waypoints from start to goal; ``[]`` for an empty path.
+
+    Raises:
+        ValueError: If any cell of ``path`` is outside ``grid`` or on an
+            obstacle, or if two consecutive waypoints have no line of sight on
+            ``grid``. A path planned on another map (e.g. the plain map while
+            smoothing against the inflated one) used to be returned unchanged,
+            emitting segments straight through obstacles.
     """
     if len(grid.shape) != 2:
         raise ValueError("smooth_path supports 2D grids only")
-    if len(path) <= 2:
-        return list(path)
+    if not path:
+        return []
+    _check_path_on_grid(grid, path)
+    if len(path) == 1:
+        return [path[0]]
     # Cost of the original path up to each index, for the cost-aware acceptance test.
     prefix = [0.0, *itertools.accumulate(segment_cost(grid, a, b) for a, b in _pairs(path))]
     waypoints = [path[0]]
     anchor = 0
     while anchor < len(path) - 1:
-        reach = anchor + 1  # the next cell is always visible: it is a legal grid move
+        reach = anchor + 1  # the next cell of a path planned on this grid is a legal move
         while reach + 1 < len(path) and _shortcut_ok(grid, path, prefix, anchor, reach + 1):
             reach += 1
+        if not line_of_sight(grid, path[anchor], path[reach]):
+            raise ValueError(
+                f"no line of sight from {path[anchor]} to {path[reach]} on this grid; "
+                "smooth against the grid the path was planned on"
+            )
         waypoints.append(path[reach])
         anchor = reach
     return waypoints
+
+
+def _check_path_on_grid(grid: OccupancyGrid, path: Sequence[Cell]) -> None:
+    """Raise unless every cell of ``path`` lies on ``grid`` and is free."""
+    for cell in path:
+        if not grid.in_bounds(cell):
+            raise ValueError(f"path cell {cell} is outside the grid of shape {grid.shape}")
+    blocked = [cell for cell in path if not grid.is_free(cell)]
+    if blocked:
+        raise ValueError(
+            f"path crosses blocked cells on this grid: {blocked[:3]}; "
+            "smooth against the grid the path was planned on"
+        )
 
 
 def _shortcut_ok(
@@ -145,7 +173,14 @@ def segment_cost(grid: OccupancyGrid, a: Cell, b: Cell) -> float:
     (which pay for the cell they enter). For an orthogonal step this equals
     the grid move's cost; for longer segments it is an approximation of the
     integral of the cost along the line.
+
+    Raises:
+        ValueError: If ``a`` or ``b`` is outside the grid (a negative index
+            would otherwise silently read the wrapped row).
     """
+    for cell in (a, b):
+        if not grid.in_bounds(cell):
+            raise ValueError(f"{cell} is outside the grid of shape {grid.shape}")
     length = math.dist(a, b)
     if not grid.is_cost_aware or a == b:
         return length

@@ -21,6 +21,7 @@ Conventions (REP 103 / ``nav_msgs/OccupancyGrid``):
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Sequence
 from typing import Any
@@ -57,6 +58,8 @@ def grid_from_msg(
     """
     info = msg.info
     width, height = int(info.width), int(info.height)
+    if width <= 0 or height <= 0:
+        raise ValueError(f"map must have a positive width and height, got {width} x {height}")
     data = np.asarray(msg.data, dtype=np.int16)
     if data.size != width * height:
         raise ValueError(f"map data has {data.size} cells, expected {width} x {height}")
@@ -96,13 +99,35 @@ def cell_to_world(grid: OccupancyGrid, cell: Cell) -> tuple[float, float]:
     )
 
 
-def path_to_poses(grid: OccupancyGrid, path: Sequence[Cell]) -> list[tuple[float, float, float]]:
+def path_to_poses(
+    grid: OccupancyGrid, path: Sequence[Cell], *, spacing: float | None = None
+) -> list[tuple[float, float, float]]:
     """World ``(x, y, yaw)`` for each cell of ``path``.
 
     Each pose faces the next one; the last pose keeps the previous heading (a
     single-cell path faces along +x).
+
+    Args:
+        grid: The grid the path was planned on (for resolution and origin).
+        path: Cells or waypoints, e.g. from a planner or
+            :func:`gridplan.smoothing.smooth_path`.
+        spacing: If given, extra poses are inserted so consecutive poses are at
+            most ``spacing`` metres apart along the path (endpoints included).
+            Use it for controllers that need a dense path: waypoint spacing is
+            otherwise one cell, or whatever smoothing produced.
+
+    Raises:
+        ValueError: If ``spacing`` is not positive and finite, or a cell is
+            outside the grid.
     """
+    if spacing is not None and not (math.isfinite(spacing) and spacing > 0):
+        raise ValueError(f"spacing must be positive and finite, got {spacing}")
+    for cell in path:
+        if not grid.in_bounds(cell):
+            raise ValueError(f"{cell} is outside the grid of shape {grid.shape}")
     points = [cell_to_world(grid, cell) for cell in path]
+    if spacing is not None:
+        points = _densify(points, spacing)
     poses = []
     yaw = 0.0
     for i, (x, y) in enumerate(points):
@@ -113,13 +138,35 @@ def path_to_poses(grid: OccupancyGrid, path: Sequence[Cell]) -> list[tuple[float
     return poses
 
 
+def _densify(points: list[tuple[float, float]], spacing: float) -> list[tuple[float, float]]:
+    """Insert points so consecutive points are at most ``spacing`` metres apart."""
+    if len(points) <= 1:
+        return points
+    dense = [points[0]]
+    for (x0, y0), (x1, y1) in itertools.pairwise(points):
+        length = math.hypot(x1 - x0, y1 - y0)
+        if length == 0.0:
+            continue  # repeated waypoint: nothing to interpolate
+        steps = math.ceil(length / spacing)
+        for step in range(1, steps):
+            t = step / steps
+            dense.append((x0 + t * (x1 - x0), y0 + t * (y1 - y0)))
+        dense.append((x1, y1))
+    return dense
+
+
 def yaw_to_quaternion(yaw: float) -> tuple[float, float, float, float]:
     """Quaternion ``(x, y, z, w)`` for a rotation of ``yaw`` radians about z."""
     return 0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0)
 
 
 def path_to_msg(
-    grid: OccupancyGrid, path: Sequence[Cell], *, frame_id: str = "map", stamp: Any = None
+    grid: OccupancyGrid,
+    path: Sequence[Cell],
+    *,
+    frame_id: str = "map",
+    stamp: Any = None,
+    spacing: float | None = None,
 ) -> Any:
     """Build a ``nav_msgs/Path`` for ``path``.
 
@@ -128,16 +175,18 @@ def path_to_msg(
         path: Cells or waypoints from a planner.
         frame_id: Frame of the poses, normally the map's frame.
         stamp: Optional ``builtin_interfaces/Time`` for the headers.
+        spacing: Optional pose spacing in metres (see :func:`path_to_poses`).
 
     Raises:
         ImportError: If the ROS 2 message packages are not available.
+        ValueError: If ``spacing`` is invalid or a cell is outside the grid.
     """
     from geometry_msgs.msg import PoseStamped
     from nav_msgs.msg import Path
 
     msg = Path()
     _fill_header(msg.header, frame_id, stamp)
-    for x, y, yaw in path_to_poses(grid, path):
+    for x, y, yaw in path_to_poses(grid, path, spacing=spacing):
         pose = PoseStamped()
         _fill_header(pose.header, frame_id, stamp)
         pose.pose.position.x, pose.pose.position.y = x, y

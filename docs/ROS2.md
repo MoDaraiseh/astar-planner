@@ -61,8 +61,12 @@ from gridplan.ros import grid_from_msg, path_to_msg, world_to_cell
 grid = grid_from_msg(map_msg)  # unknown (-1) counts as occupied by default
 start = world_to_cell(grid, x, y)  # metres -> (row, col)
 result = astar(grid, start, world_to_cell(grid, goal_x, goal_y))
-path_msg = path_to_msg(grid, result.path, frame_id="map")
+path_msg = path_to_msg(grid, result.path, frame_id="map", spacing=0.1)  # poses every 0.1 m
 ```
+
+`spacing` is optional (on `path_to_poses` too). Without it a path has one pose per
+cell, or per smoothed waypoint, which is fine for RViz but sparse for a controller
+that follows the path at a fixed lookahead.
 
 ROS conventions to know: `data` is row-major from the map origin and y points up,
 so a grid row is a y index and a column is an x index; `origin` is the outer

@@ -5,6 +5,23 @@ version is in `pyproject.toml`.
 
 ## Unreleased: 0.2.0 (cleanup)
 
+- **New: map preprocessing.** `gridplan.preprocess.downsample` coarsens a map
+  conservatively (any covered obstacle blocks the coarse cell, costs take the
+  maximum, `origin` kept and `resolution` scaled) and
+  `gridplan.preprocess.nearest_free` snaps a blocked start or goal to the closest
+  free cell, in metres, with an optional `max_distance`.
+- **New: pose spacing.** `path_to_poses` and `path_to_msg` take `spacing=` so a
+  path can be densified for controllers that follow it at a fixed lookahead.
+- **Fix: input validation.** Non-finite `weight`, `resolution`, `robot_radius`,
+  `max_distance`, `radius` and `decay` are rejected; `smooth_path` refuses a path
+  that crosses obstacles on the grid it is given; `START_INVALID`/`GOAL_INVALID`
+  now carry an empty trace; `update_cells` and `move_start` validate cells
+  (a negative index used to wrap to another cell); `navigate` validates
+  `sensor_range` and the shape of a supplied known map; `image_to_gray` scales
+  16-bit images by 65535, not 255; `parse_ascii` accepts CRLF blank lines and
+  `load_ascii` accepts a UTF-8 BOM; `to_ascii` refuses markers that would erase an
+  obstacle; `VoxelGrid.from_layers` keeps the origin and rejects mixed
+  resolutions; `inflate` clamps the radius to the grid diagonal.
 - **Type checking.** mypy runs clean on `src/` and in CI. The search engine is now
   generic over the cell type, so `astar` on a 2D grid returns a `SearchResult` of 2D
   cells and on a 3D grid one of 3D cells. The package ships a `py.typed` marker.

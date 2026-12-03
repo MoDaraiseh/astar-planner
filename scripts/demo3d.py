@@ -19,7 +19,12 @@ from gridplan.search import dijkstra, plan
 
 
 def parse_shape(text: str) -> tuple[int, int, int]:
-    layers, rows, cols = (int(part) for part in text.lower().split("x"))
+    try:
+        layers, rows, cols = (int(part) for part in text.lower().split("x"))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected LAYERSxROWSxCOLS, got {text!r}") from exc
+    if min(layers, rows, cols) < 1:
+        raise argparse.ArgumentTypeError(f"every dimension must be >= 1, got {text!r}")
     return layers, rows, cols
 
 
@@ -35,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--save", type=Path, help="save the plot as .png")
     parser.add_argument("--no-show", action="store_true", help="do not open a window")
     args = parser.parse_args(argv)
+    if not 0.0 <= args.density <= 1.0:
+        parser.error(f"--density must be in [0, 1], got {args.density}")
     if args.no_show:
         matplotlib.use("Agg")
     import matplotlib.pyplot as plt
