@@ -22,7 +22,7 @@ dark blue line is the path.
 Requires Python 3.11+.
 
 ```powershell
-git clone <this repo> astar-planner
+git clone https://github.com/MoDaraiseh/astar-planner.git
 cd astar-planner
 python -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
