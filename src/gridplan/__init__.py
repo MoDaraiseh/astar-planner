@@ -14,6 +14,7 @@ from gridplan.search import (
     greedy_best_first,
     path_cost,
 )
+from gridplan.smoothing import line_of_sight, smooth_path
 
 __version__ = "0.1.0"
 
@@ -34,5 +35,7 @@ __all__ = [
     "greedy_best_first",
     "inflate",
     "is_admissible",
+    "line_of_sight",
     "path_cost",
+    "smooth_path",
 ]

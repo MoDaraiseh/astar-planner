@@ -10,6 +10,7 @@ its sensors. It includes:
 - **Pluggable heuristics**: Manhattan, Euclidean, Octile, Chebyshev and zero
 - **Baselines**: Dijkstra and Greedy Best-First, with the same interface
 - **Obstacle inflation** by robot radius, so a round robot can be planned as a point
+- **Path smoothing**: line-of-sight shortcutting into straight, any-angle segments
 - **Maps** from ASCII text, PNG images, or seeded random generators (obstacle fields, mazes)
 - **Visualizer**: obstacles, explored cells, open set and path, with a step-by-step animation
 - **Benchmark** comparing every algorithm and heuristic on the same maps
@@ -117,6 +118,41 @@ On the command line, add `--resolution` and `--robot-radius`:
 The gray inflation zone closes the 0.4 m gaps between shelf units, so a robot with
 a 0.25 m radius has to go around the outer aisle. Its path costs 133.7 instead of
 116.5 for a point robot.
+
+### Path smoothing
+
+Grid paths zig-zag because they can only move in 4 or 8 directions. `smooth_path`
+shortcuts them into straight, any-angle segments wherever there is a clear line of
+sight:
+
+```python
+from gridplan import astar, path_cost, smooth_path
+from gridplan.maps import load_ascii
+
+m = load_ascii("maps/open_field.txt")
+result = astar(m.grid, m.start, m.goal)
+waypoints = smooth_path(m.grid, result.path)  # 51 cells -> 11 waypoints
+print(result.cost, path_cost(waypoints))  # 59.94 -> 57.40
+```
+
+The waypoints are a subset of the grid path, with the same start and goal. The
+smoothed path is never longer than the original, and every segment crosses only
+free cells. When a segment passes exactly through a cell corner, both cells beside
+the corner must be free, which matches the planners' no-corner-cutting rule.
+
+For a robot with a radius, smooth against the **inflated** grid so the segments
+respect the clearance. Inflation checks clearance at cell centres, but a straight
+segment can pass up to about 0.71 cells from one. If you need strict clearance
+everywhere along the segment, add that much to the radius.
+
+On the command line, add `--smooth`. The plot then shows the smoothed path as a
+solid line and the original grid path dashed underneath:
+
+```powershell
+.venv\Scripts\python scripts/demo.py --map maps/open_field.txt --smooth
+```
+
+![Smoothed path](docs/open_field_smoothed.png)
 
 ### Benchmark
 
@@ -235,6 +271,7 @@ src/gridplan/
   search.py       best-first engine, astar / dijkstra / greedy_best_first, plan()
   maps.py         ASCII / PNG I/O, random_grid, random_maze
   inflation.py    inflate (robot radius -> configuration space)
+  smoothing.py    smooth_path, line_of_sight, supercover_cells
   viz.py          plot_result, animate_search
 scripts/          demo.py, benchmark.py, generate_maps.py
 maps/             sample maps
@@ -243,10 +280,9 @@ tests/            pytest suite
 
 ## Roadmap
 
-Obstacle inflation is done (see above). The current design leaves room for these extensions:
+Obstacle inflation and path smoothing are done (see above). The current design leaves room for these extensions:
 
 - Weighted A\* (the `weight` parameter already exists)
-- Path smoothing
 - Theta\* (any-angle paths)
 - D\* Lite (replanning)
 - 3D grids

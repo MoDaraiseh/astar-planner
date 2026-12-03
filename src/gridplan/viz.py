@@ -11,7 +11,7 @@ legend label, and start and goal use different marker shapes.
 from __future__ import annotations
 
 import math
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -23,7 +23,7 @@ from matplotlib.patches import Patch
 from numpy.typing import NDArray
 
 from gridplan.grid import Cell, OccupancyGrid
-from gridplan.search import SearchResult, SearchTrace
+from gridplan.search import SearchResult, SearchTrace, path_cost
 
 COLORS: dict[str, str] = {
     "free": "#ffffff",
@@ -91,6 +91,7 @@ def plot_result(
     goal: Cell,
     *,
     inflated: OccupancyGrid | None = None,
+    smoothed: Sequence[Cell] | None = None,
     ax: Axes | None = None,
     title: str | None = None,
 ) -> Axes:
@@ -106,6 +107,9 @@ def plot_result(
         goal: Goal cell, marked with a star.
         inflated: The inflated map the planner actually searched, if any; the
             extra blocked cells are drawn as the inflation zone.
+        smoothed: Smoothed waypoints (see :func:`gridplan.smoothing.smooth_path`).
+            If given, they are drawn as the main path and the grid path is
+            shown dashed underneath.
         ax: Axes to draw on; a new figure is created if omitted.
         title: Plot title; defaults to a summary of the result.
 
@@ -116,21 +120,27 @@ def plot_result(
     explored, open_set = _final_sets(result.trace)
     image = render_layers(grid, explored, open_set, inflated)
     ax.imshow(image, origin="upper", interpolation="nearest")
-    _draw_path(ax, result.path)
+    _draw_paths(ax, result.path, smoothed)
     _draw_endpoints(ax, start, goal)
-    _style_axes(ax, title if title is not None else summarize(result))
+    _style_axes(ax, title if title is not None else summarize(result, smoothed))
     _add_legend(
-        ax, with_search_layers=result.trace is not None, with_inflation=inflated is not None
+        ax,
+        with_search_layers=result.trace is not None,
+        with_inflation=inflated is not None,
+        with_smoothed=bool(smoothed),
     )
     return ax
 
 
-def summarize(result: SearchResult) -> str:
+def summarize(result: SearchResult, smoothed: Sequence[Cell] | None = None) -> str:
     """One-line description of a result, e.g. for a plot title."""
     runtime_ms = result.runtime_s * 1e3
     if not result.success:
         return f"{result.status.value} · {result.nodes_expanded} expanded · {runtime_ms:.1f} ms"
-    return f"cost {result.cost:.2f} · {result.nodes_expanded} expanded · {runtime_ms:.1f} ms"
+    text = f"cost {result.cost:.2f} · {result.nodes_expanded} expanded · {runtime_ms:.1f} ms"
+    if smoothed:
+        text += f" · smoothed {path_cost(smoothed):.2f}"
+    return text
 
 
 def _final_sets(trace: SearchTrace | None) -> tuple[set[Cell], set[Cell]]:
@@ -148,12 +158,33 @@ def _new_axes(grid: OccupancyGrid) -> Axes:
     return ax
 
 
-def _draw_path(ax: Axes, path: list[Cell]) -> Line2D | None:
-    if not path:
-        return None
-    rows, cols = zip(*path, strict=True)
+_GRID_PATH_DASHED = {"linewidth": 1.5, "linestyle": (0, (3, 2))}
+_SMOOTHED_PATH = {"linewidth": 2.5, "marker": "o", "markersize": 4}
+
+
+def _draw_paths(
+    ax: Axes, grid_path: Sequence[Cell], smoothed: Sequence[Cell] | None = None
+) -> list[Line2D]:
+    """Draw the grid path, plus the smoothed path if given; return the lines drawn.
+
+    Without smoothing the grid path is the main (thick, solid) line. With
+    smoothing the grid path becomes thin and dashed, so the two are told apart
+    by line style rather than by another color.
+    """
+    if not grid_path:
+        return []
+    if not smoothed:
+        return [_plot_cells(ax, grid_path, linewidth=2.5, solid_capstyle="round")]
+    return [
+        _plot_cells(ax, grid_path, **_GRID_PATH_DASHED),
+        _plot_cells(ax, smoothed, solid_capstyle="round", **_SMOOTHED_PATH),
+    ]
+
+
+def _plot_cells(ax: Axes, cells: Sequence[Cell], **style) -> Line2D:
+    rows, cols = zip(*cells, strict=True)
     # Plot x = column, y = row: imshow puts cell (r, c) at pixel centre (c, r).
-    (line,) = ax.plot(cols, rows, color=COLORS["path"], linewidth=2.5, solid_capstyle="round")
+    (line,) = ax.plot(cols, rows, color=COLORS["path"], **style)
     return line
 
 
@@ -171,7 +202,9 @@ def _style_axes(ax: Axes, title: str) -> None:
         spine.set_color("#c4c4c4")
 
 
-def _add_legend(ax: Axes, *, with_search_layers: bool, with_inflation: bool = False) -> None:
+def _add_legend(
+    ax: Axes, *, with_search_layers: bool, with_inflation: bool = False, with_smoothed: bool = False
+) -> None:
     def square(name: str, label: str) -> Patch:
         return Patch(facecolor=COLORS[name], edgecolor="#c4c4c4", label=label)
 
@@ -191,8 +224,14 @@ def _add_legend(ax: Axes, *, with_search_layers: bool, with_inflation: bool = Fa
         handles.append(square("inflation", "inflation"))
     if with_search_layers:
         handles += [square("explored", "explored"), square("open", "open set")]
+    if with_smoothed:
+        handles += [
+            Line2D([], [], color=COLORS["path"], label="grid path", **_GRID_PATH_DASHED),
+            Line2D([], [], color=COLORS["path"], label="smoothed", **_SMOOTHED_PATH),
+        ]
+    else:
+        handles.append(Line2D([], [], color=COLORS["path"], linewidth=2.5, label="path"))
     handles += [
-        Line2D([], [], color=COLORS["path"], linewidth=2.5, label="path"),
         marker("start", "o", "start", 8),
         marker("goal", "*", "goal", 12),
     ]
@@ -243,6 +282,7 @@ def animate_search(
     max_frames: int = 150,
     hold_frames: int = 25,
     inflated: OccupancyGrid | None = None,
+    smoothed: Sequence[Cell] | None = None,
     ax: Axes | None = None,
 ) -> FuncAnimation:
     """Animate the search step by step, then show the path.
@@ -258,6 +298,7 @@ def animate_search(
         max_frames: Upper bound on search frames (long searches are subsampled).
         hold_frames: Extra frames that hold the final picture at the end.
         inflated: The inflated map the planner searched, if any (see :func:`plot_result`).
+        smoothed: Smoothed waypoints, revealed with the path at the end (see :func:`plot_result`).
         ax: Axes to draw on; a new figure is created if omitted.
 
     Raises:
@@ -272,26 +313,31 @@ def animate_search(
     image = ax.imshow(
         render_layers(grid, inflated=inflated), origin="upper", interpolation="nearest"
     )
-    path_line = _draw_path(ax, result.path)
-    if path_line is not None:
-        path_line.set_visible(False)
+    path_lines = _draw_paths(ax, result.path, smoothed)
+    for line in path_lines:
+        line.set_visible(False)
     _draw_endpoints(ax, start, goal)
     _style_axes(ax, "")
-    _add_legend(ax, with_search_layers=True, with_inflation=inflated is not None)
+    _add_legend(
+        ax,
+        with_search_layers=True,
+        with_inflation=inflated is not None,
+        with_smoothed=bool(smoothed),
+    )
     total = len(result.trace.expanded)
 
     def update(index: int) -> list:
         frame = frames[index]
         image.set_data(render_layers(grid, frame.explored, frame.open_set, inflated))
         done = frame.step == total
-        if path_line is not None:
-            path_line.set_visible(done)
+        for line in path_lines:
+            line.set_visible(done)
         ax.set_title(
-            summarize(result) if done else f"expanded {frame.step} / {total}",
+            summarize(result, smoothed) if done else f"expanded {frame.step} / {total}",
             color=COLORS["text"],
             fontsize=11,
             loc="left",
         )
-        return [image] if path_line is None else [image, path_line]
+        return [image, *path_lines]
 
     return FuncAnimation(ax.figure, update, frames=len(frames), interval=interval_ms, blit=False)
