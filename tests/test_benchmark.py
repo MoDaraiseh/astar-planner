@@ -51,3 +51,16 @@ def test_any_angle_rows_beat_grid_optimum_and_skip_optimal_column():
             ratio, optimal = cells[-3], cells[-2]
             assert optimal == "-"
             assert float(ratio) <= 1.0
+
+
+def test_cost_section_trades_length_for_clearance():
+    out = run_benchmark("--conn", "8", "--skip-replanning")
+    assert "== cost-aware planning" in out
+    rows = {
+        line.split()[1]: line.split() for line in out.splitlines() if line.startswith("weight ")
+    }
+    # columns: weight W expanded length min_clr mean_clr ms
+    length = {w: float(r[3]) for w, r in rows.items()}
+    mean_clearance = {w: float(r[5]) for w, r in rows.items()}
+    assert mean_clearance["3"] > mean_clearance["0"]
+    assert length["3"] > length["0"]

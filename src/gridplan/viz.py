@@ -32,6 +32,7 @@ COLORS: dict[str, str] = {
     "obstacle": "#2b2b2b",
     "inflation": "#a3a3a3",  # mid gray: blocked only by the robot's radius
     "unseen": "#d9d9d9",  # light gray: real obstacles the robot never sensed
+    "cost": "#c6c6c6",  # free cells shade from white towards this as their cost -> 1
     "explored": "#cce3fd",  # light blue: recedes, reads as "already covered"
     "open": "#f2a600",  # yellow: the frontier
     "path": "#1757ac",  # dark blue: the answer, strongest mark
@@ -72,6 +73,14 @@ def render_layers(
     image[grid.occupied] = mcolors.to_rgb(COLORS["obstacle"])
     _paint(image, explored, COLORS["explored"])
     _paint(image, open_set, COLORS["open"])
+    if grid.costs is not None:
+        # Darken free cells by their cost *after* the other layers, so the cost
+        # field stays visible under explored and open cells. A cost of 1 turns
+        # white into COLORS["cost"]; other colours darken by the same factor.
+        darkest = mcolors.to_rgb(COLORS["cost"])[0]  # gray: equal channels
+        shade = 1.0 - (1.0 - darkest) * grid.costs
+        free = ~grid.occupied if inflated is None else ~inflated.occupied
+        image[free] *= shade[free][:, None]
     return image
 
 
@@ -131,6 +140,7 @@ def plot_result(
         with_search_layers=result.trace is not None,
         with_inflation=inflated is not None,
         with_smoothed=bool(smoothed),
+        with_costs=grid.costs is not None,
     )
     return ax
 
@@ -206,7 +216,12 @@ def _style_axes(ax: Axes, title: str) -> None:
 
 
 def _add_legend(
-    ax: Axes, *, with_search_layers: bool, with_inflation: bool = False, with_smoothed: bool = False
+    ax: Axes,
+    *,
+    with_search_layers: bool,
+    with_inflation: bool = False,
+    with_smoothed: bool = False,
+    with_costs: bool = False,
 ) -> None:
     def square(name: str, label: str) -> Patch:
         return Patch(facecolor=COLORS[name], edgecolor="#c4c4c4", label=label)
@@ -225,6 +240,8 @@ def _add_legend(
     handles: list[Patch | Line2D] = [square("obstacle", "obstacle")]
     if with_inflation:
         handles.append(square("inflation", "inflation"))
+    if with_costs:
+        handles.append(square("cost", "high cost"))
     if with_search_layers:
         handles += [square("explored", "explored"), square("open", "open set")]
     if with_smoothed:

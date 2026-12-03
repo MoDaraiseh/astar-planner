@@ -398,3 +398,45 @@ def test_core_on_nav2_style_costmap(msgs):
     core = PlannerCore(PlannerSettings(occupied_threshold=50))  # stricter: door closed
     core.set_map(map_msg(msgs, costmap, resolution=0.1))
     assert core.plan_between((0.05, 0.05), (0.95, 0.45)).message is None
+
+
+def test_costs_from_map_values(msgs):
+    msg = map_msg(msgs, [[0, 25, 98, 99, 100, -1]])
+    plain = grid_from_msg(msg, occupied_threshold=99, unknown_is_occupied=False)
+    assert not plain.is_cost_aware
+    costed = grid_from_msg(msg, occupied_threshold=99, unknown_is_occupied=False, cost_weight=2.0)
+    assert costed.is_cost_aware and costed.cost_weight == 2.0
+    np.testing.assert_allclose(costed.costs, [[0.0, 0.25, 0.98, 0.99, 1.0, 1.0]])
+    assert costed.occupied.tolist() == [[False, False, False, True, True, False]]
+
+
+def nav2_corridor() -> np.ndarray:
+    """A 12x40 Nav2-style costmap: lethal walls (100), an inflation gradient falling
+    off from the walls, and free space (0) in the middle."""
+    rows, cols = 12, 40
+    values = np.zeros((rows, cols), dtype=np.int8)
+    values[0, :] = values[-1, :] = 100
+    for y in range(1, rows - 1):
+        wall_distance = min(y, rows - 1 - y)  # cells to the nearest wall
+        values[y, :] = max(0, 98 - 30 * (wall_distance - 1))
+    return values
+
+
+@pytest.mark.parametrize("cost_weight", [0.0, 3.0])
+def test_core_cost_weight_keeps_away_from_walls(msgs, cost_weight):
+    core = PlannerCore(PlannerSettings(occupied_threshold=99, cost_weight=cost_weight))
+    core.set_map(map_msg(msgs, nav2_corridor(), resolution=0.1))
+    outcome = core.plan_between((0.05, 0.15), (3.95, 0.15))  # both next to the bottom wall
+    assert outcome.message is not None, outcome.log
+    ys = [p.pose.position.y for p in outcome.message.poses]
+    if cost_weight == 0:
+        assert max(ys) == pytest.approx(0.15)  # hugs the wall: shortest is straight
+    else:
+        assert max(ys) >= 0.45  # moves out to the low-cost middle of the corridor
+
+
+def test_settings_reject_costs_with_theta():
+    with pytest.raises(ValueError, match="Theta"):
+        PlannerSettings(algorithm="theta", cost_weight=1.0)
+    with pytest.raises(ValueError, match="cost_weight"):
+        PlannerSettings(cost_weight=-1.0)

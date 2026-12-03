@@ -6,6 +6,7 @@ Examples:
     python scripts/demo.py --map maps/warehouse.png --conn 4 --save out/warehouse.png
     python scripts/demo.py --random 40x60 --density 0.25 --seed 3 --animate --save out/r.gif
     python scripts/demo.py --map maps/warehouse.png --resolution 0.1 --robot-radius 0.25
+    python scripts/demo.py --map maps/warehouse.png --resolution 0.1 --cost-weight 3 --smooth
 """
 
 from __future__ import annotations
@@ -18,10 +19,10 @@ import matplotlib
 
 from gridplan.grid import Cell, Connectivity, OccupancyGrid
 from gridplan.heuristics import HEURISTICS, is_admissible
-from gridplan.inflation import inflate
+from gridplan.inflation import inflate, obstacle_distance, proximity_costs
 from gridplan.maps import corner_endpoints, load_ascii, load_png, random_grid
 from gridplan.search import ALGORITHMS, SearchResult, SearchStatus, path_cost, plan
-from gridplan.smoothing import smooth_path
+from gridplan.smoothing import path_cells, smooth_path
 
 
 def parse_cell(text: str) -> Cell:
@@ -53,6 +54,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--robot-radius", type=float, default=0.0, help="robot radius in metres")
     parser.add_argument(
         "--inflate-border", action="store_true", help="also keep the robot away from the map edge"
+    )
+    parser.add_argument(
+        "--cost-weight",
+        type=float,
+        default=0.0,
+        help="penalty for passing near obstacles (0 = off)",
+    )
+    parser.add_argument(
+        "--cost-radius", type=float, default=0.6, help="metres within which obstacles add cost"
     )
     parser.add_argument("--smooth", action="store_true", help="smooth the path (any-angle)")
     parser.add_argument("--animate", action="store_true", help="animate the search")
@@ -91,6 +101,15 @@ def build_planning_grid(args: argparse.Namespace, grid: OccupancyGrid) -> Occupa
     return inflated
 
 
+def report_clearance(grid: OccupancyGrid, path: list[Cell]) -> None:
+    """Print how close the path comes to obstacles (measured up to 2 m)."""
+    cap = 2.0
+    distance = obstacle_distance(grid, cap)
+    clearance = [min(float(distance[cell]), cap) for cell in path_cells(path)]
+    mean = sum(clearance) / len(clearance)
+    print(f"clearance      min {min(clearance):.2f}, mean {mean:.2f} (metres, capped at {cap})")
+
+
 def report(args: argparse.Namespace, result: SearchResult) -> None:
     heuristic = args.heuristic or "default"
     print(f"algorithm      {args.algo}  (connectivity {args.conn}, heuristic {heuristic})")
@@ -117,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     grid, start, goal = load_map(args)
+    if args.cost_weight > 0:
+        grid = grid.with_costs(proximity_costs(grid, args.cost_radius), args.cost_weight)
     inflated = build_planning_grid(args, grid)
     planning_grid = inflated if inflated is not None else grid
     if planning_grid.occupied.all():
@@ -138,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
         record_trace=True,
     )
     report(args, result)
+    if grid.is_cost_aware:
+        print(f"length         {path_cost(result.path):.3f}  (cost above includes the penalty)")
     if result.status in (SearchStatus.START_INVALID, SearchStatus.GOAL_INVALID):
         which = "start" if result.status is SearchStatus.START_INVALID else "goal"
         cell = start if which == "start" else goal
@@ -149,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
         # Smooth against the grid that was searched, so segments respect the inflation.
         smoothed = smooth_path(planning_grid, result.path)
         print(f"smoothed       {path_cost(smoothed):.3f}  ({len(smoothed)} waypoints)")
+    if result.success:
+        report_clearance(grid, smoothed or result.path)
 
     if args.save is not None:
         args.save.parent.mkdir(parents=True, exist_ok=True)

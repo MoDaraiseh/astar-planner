@@ -31,8 +31,14 @@ python -m venv .venv                                         # once
 - `src/gridplan/maps.py`: ASCII and PNG I/O, `random_grid`, `random_maze`, `corner_endpoints`.
 - `src/gridplan/inflation.py`: `inflate(grid, robot_radius_m)`; obstacle cells are squares,
   blocked if a disk of that radius would overlap one (touching allowed). numpy only, no scipy.
+- Costs: `OccupancyGrid.with_costs(costs in [0,1], weight)`; entering a cell costs
+  `length * (1 + weight * cost)`, applied in `OccupancyGrid.neighbors` so the engine is unchanged.
+  `result.cost` is then the weighted cost; use `path_cost(path)` for geometric length.
+  `inflation.proximity_costs` / `obstacle_distance` make costs; `inflate` keeps them.
+  Theta* and D* Lite raise on cost-aware grids.
 - `src/gridplan/smoothing.py`: `smooth_path` (greedy line-of-sight shortcutting),
-  `line_of_sight`, `supercover_cells` (exact integer traversal; corner crossings check both
+  `line_of_sight`, `supercover_cells`, `segment_cost` / `weighted_path_cost` (cost-aware
+  shortcut test) (exact integer traversal; corner crossings check both
   side cells, matching no-corner-cutting). Smooth against the grid that was searched.
 - `src/gridplan/theta_star.py`: `theta_star` (any-angle A*; default heuristic Euclidean,
   because Octile is inadmissible for any-angle paths). Reuses search.py internals.
