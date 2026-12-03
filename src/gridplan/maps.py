@@ -124,7 +124,7 @@ def image_to_gray(image: NDArray) -> NDArray[np.floating]:
         return pixels
     if pixels.ndim != 3 or pixels.shape[2] not in (3, 4):
         raise ValueError(f"unsupported image shape {pixels.shape}")
-    gray = pixels[..., :3] @ _LUMA_WEIGHTS
+    gray: NDArray[np.floating] = np.asarray(pixels[..., :3] @ _LUMA_WEIGHTS, dtype=float)
     if pixels.shape[2] == 4:  # composite over white: transparent = free
         alpha = pixels[..., 3]
         gray = gray * alpha + (1.0 - alpha)

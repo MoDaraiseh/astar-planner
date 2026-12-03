@@ -6,6 +6,9 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 
+# Runs the benchmark script in a subprocess: excluded by `pytest -m "not slow"`.
+pytestmark = pytest.mark.slow
+
 
 def run_benchmark(*args: str) -> str:
     completed = subprocess.run(

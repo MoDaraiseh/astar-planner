@@ -13,11 +13,13 @@ from __future__ import annotations
 import math
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from matplotlib import colors as mcolors
 from matplotlib.animation import FuncAnimation
 from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from numpy.typing import NDArray
@@ -26,6 +28,9 @@ from gridplan.dstar_lite import NavigationResult
 from gridplan.grid import Cell, OccupancyGrid
 from gridplan.grid3d import Cell3D, VoxelGrid
 from gridplan.search import SearchResult, SearchTrace, path_cost
+
+if TYPE_CHECKING:
+    from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 COLORS: dict[str, str] = {
     "free": "#ffffff",
@@ -98,7 +103,7 @@ def _check_same_shape(grid: OccupancyGrid, inflated: OccupancyGrid) -> None:
 
 def plot_result(
     grid: OccupancyGrid,
-    result: SearchResult,
+    result: SearchResult[Cell],
     start: Cell,
     goal: Cell,
     *,
@@ -145,7 +150,7 @@ def plot_result(
     return ax
 
 
-def summarize(result: SearchResult, smoothed: Sequence[Cell] | None = None) -> str:
+def summarize(result: SearchResult[Any], smoothed: Sequence[Cell] | None = None) -> str:
     """One-line description of a result, e.g. for a plot title."""
     runtime_ms = result.runtime_s * 1e3
     if not result.success:
@@ -156,7 +161,7 @@ def summarize(result: SearchResult, smoothed: Sequence[Cell] | None = None) -> s
     return text
 
 
-def _final_sets(trace: SearchTrace | None) -> tuple[set[Cell], set[Cell]]:
+def _final_sets(trace: SearchTrace[Cell] | None) -> tuple[set[Cell], set[Cell]]:
     if trace is None:
         return set(), set()
     return set(trace.expanded), trace.open_set_after(len(trace.expanded))
@@ -171,8 +176,8 @@ def _new_axes(grid: OccupancyGrid) -> Axes:
     return ax
 
 
-_GRID_PATH_DASHED = {"linewidth": 1.5, "linestyle": (0, (3, 2))}
-_SMOOTHED_PATH = {"linewidth": 2.5, "marker": "o", "markersize": 4}
+_GRID_PATH_DASHED: dict[str, Any] = {"linewidth": 1.5, "linestyle": (0, (3, 2))}
+_SMOOTHED_PATH: dict[str, Any] = {"linewidth": 2.5, "marker": "o", "markersize": 4}
 
 
 def _draw_paths(
@@ -194,7 +199,7 @@ def _draw_paths(
     ]
 
 
-def _plot_cells(ax: Axes, cells: Sequence[Cell], **style) -> Line2D:
+def _plot_cells(ax: Axes, cells: Sequence[Cell], **style: Any) -> Line2D:
     rows, cols = zip(*cells, strict=True)
     # Plot x = column, y = row: imshow puts cell (r, c) at pixel centre (c, r).
     (line,) = ax.plot(cols, rows, color=COLORS["path"], **style)
@@ -202,7 +207,12 @@ def _plot_cells(ax: Axes, cells: Sequence[Cell], **style) -> Line2D:
 
 
 def _draw_endpoints(ax: Axes, start: Cell, goal: Cell) -> None:
-    ring = {"markeredgecolor": "white", "markeredgewidth": 1.5, "linestyle": "none", "zorder": 5}
+    ring: dict[str, Any] = {
+        "markeredgecolor": "white",
+        "markeredgewidth": 1.5,
+        "linestyle": "none",
+        "zorder": 5,
+    }
     ax.plot(start[1], start[0], marker="o", markersize=10, color=COLORS["start"], **ring)
     ax.plot(goal[1], goal[0], marker="*", markersize=16, color=COLORS["goal"], **ring)
 
@@ -319,13 +329,13 @@ def plot_navigation(
 
 def plot_result_3d(
     grid: VoxelGrid,
-    result: SearchResult,
+    result: SearchResult[Cell3D],
     start: Cell3D,
     goal: Cell3D,
     *,
-    ax: Axes | None = None,
+    ax: Axes3D | None = None,
     title: str | None = None,
-) -> Axes:
+) -> Axes3D:
     """Draw a 3D search: translucent obstacle voxels, the path, start and goal.
 
     Axes: x = column, y = row, z = layer (up). Voxel ``(layer, row, col)`` spans
@@ -338,7 +348,7 @@ def plot_result_3d(
         fig = plt.figure(figsize=(8, 6.5))
         # computed_zorder=False: draw in call order, so the path stays on top of the
         # voxels instead of being depth-sorted behind them.
-        ax = fig.add_subplot(projection="3d", computed_zorder=False)
+        ax = cast("Axes3D", fig.add_subplot(projection="3d", computed_zorder=False))
     filled = grid.occupied.transpose(2, 1, 0)  # (layer, row, col) -> (x=col, y=row, z=layer)
     obstacle_rgba = (*mcolors.to_rgb(COLORS["obstacle"]), 0.10)
     ax.voxels(filled, facecolors=obstacle_rgba, edgecolor=(0, 0, 0, 0.05), zorder=1)
@@ -375,7 +385,7 @@ def plot_result_3d(
 # --- animation ----------------------------------------------------------------
 
 
-def trace_frames(trace: SearchTrace, max_frames: int = 150) -> Iterator[Frame]:
+def trace_frames(trace: SearchTrace[Cell], max_frames: int = 150) -> Iterator[Frame]:
     """Yield the search state at evenly spaced steps, ending with the final state.
 
     Long searches are subsampled so an animation has at most ``max_frames``
@@ -399,7 +409,7 @@ def trace_frames(trace: SearchTrace, max_frames: int = 150) -> Iterator[Frame]:
 
 def animate_search(
     grid: OccupancyGrid,
-    result: SearchResult,
+    result: SearchResult[Cell],
     start: Cell,
     goal: Cell,
     *,
@@ -465,4 +475,5 @@ def animate_search(
         )
         return [image, *path_lines]
 
-    return FuncAnimation(ax.figure, update, frames=len(frames), interval=interval_ms, blit=False)
+    figure = cast(Figure, ax.figure)
+    return FuncAnimation(figure, update, frames=len(frames), interval=interval_ms, blit=False)

@@ -4,12 +4,26 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gridplan"
-version = "0.1.0"
-description = "A* and baseline path planners for 2D occupancy grids, with a visualizer."
+version = "0.2.0"
+description = "Path planning on occupancy grids for robotics: A*, Theta*, D* Lite, costs, 3D, ROS 2 and Nav2."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "Mohammad Daraiseh" }]
+keywords = ["path-planning", "a-star", "theta-star", "d-star-lite", "robotics", "occupancy-grid", "ros2", "nav2"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Education",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
 dependencies = [
     "numpy>=1.26",
     "matplotlib>=3.8",
@@ -18,8 +32,16 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8",
-    "ruff>=0.6",
+    "pytest-cov>=6",
+    "mypy>=1.13",
+    # Bounded so a new ruff release can't break CI unannounced.
+    "ruff>=0.17,<0.18",
 ]
+
+[project.urls]
+Homepage = "https://github.com/MoDaraiseh/astar-planner"
+Issues = "https://github.com/MoDaraiseh/astar-planner/issues"
+Changelog = "https://github.com/MoDaraiseh/astar-planner/blob/main/CHANGELOG.md"
 
 [project.scripts]
 gridplan-ros-planner = "gridplan.ros_node:main"  # needs a sourced ROS 2 environment
@@ -27,9 +49,15 @@ gridplan-ros-planner = "gridplan.ros_node:main"  # needs a sourced ROS 2 environ
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+gridplan = ["py.typed"]  # PEP 561: ship the type hints
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+    "slow: runs a script in a subprocess (deselect with -m \"not slow\")",
+]
 
 [tool.ruff]
 line-length = 100
@@ -57,3 +85,20 @@ convention = "google"
 "tests/**" = ["D"]
 "scripts/**" = ["D103"]
 "ros2/**" = ["D103"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_return_any = true
+no_implicit_optional = true
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+# ROS 2 packages come from a ROS installation, not PyPI; they are imported lazily.
+module = [
+    "rclpy", "rclpy.*", "nav_msgs.*", "geometry_msgs.*", "std_msgs.*", "rcl_interfaces.*",
+    "mpl_toolkits.*",  # ships without type information
+]
+ignore_missing_imports = true

@@ -45,14 +45,16 @@ def _moves(connectivity: Connectivity) -> tuple[_Move, ...]:
     """All moves for a 3D connectivity, in a fixed order (fewest axes first)."""
     check_connectivity(connectivity, 3)
     moves = []
-    for step in itertools.product((-1, 0, 1), repeat=3):
+    for d_layer, d_row, d_col in itertools.product((-1, 0, 1), repeat=3):
+        step: Cell3D = (d_layer, d_row, d_col)
         axes = [i for i, d in enumerate(step) if d]
         if not axes or len(axes) > connectivity.max_axes:
             continue
-        partials = []
+        partials: list[Cell3D] = []
         for size in range(1, len(axes)):  # every proper, non-empty subset of the axes
             for subset in itertools.combinations(axes, size):
-                partials.append(tuple(step[i] if i in subset else 0 for i in range(3)))
+                a, b, c = (step[i] if i in subset else 0 for i in range(3))
+                partials.append((a, b, c))
         moves.append(_Move(step, math.sqrt(len(axes)), tuple(partials)))
     moves.sort(key=lambda m: (len(m.partials), m.step))
     return tuple(moves)

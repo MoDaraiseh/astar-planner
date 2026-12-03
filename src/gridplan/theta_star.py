@@ -88,7 +88,7 @@ def theta_star(
         return _failure(SearchStatus.GOAL_INVALID, 0, t_start)
 
     h = heuristic if heuristic is not None else euclidean
-    trace = SearchTrace() if record_trace else None
+    trace: SearchTrace[Cell] | None = SearchTrace() if record_trace else None
     counter = itertools.count()
     g_cost: dict[Cell, float] = {start: 0.0}
     parent: dict[Cell, Cell] = {}  # the start has no parent

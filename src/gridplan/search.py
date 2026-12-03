@@ -24,9 +24,9 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Protocol
+from typing import Any, Generic, Protocol, cast
 
-from gridplan.grid import Connectivity, Node, SearchSpace, resolve_connectivity
+from gridplan.grid import CellT, Connectivity, Node, SearchSpace, resolve_connectivity
 from gridplan.heuristics import Heuristic, default_heuristic, zero
 
 PriorityFn = Callable[[float, float], float]
@@ -43,7 +43,7 @@ class SearchStatus(Enum):
 
 
 @dataclass(frozen=True)
-class SearchTrace:
+class SearchTrace(Generic[CellT]):
     """Step-by-step record of a search, for visualization.
 
     Attributes:
@@ -53,12 +53,12 @@ class SearchTrace:
             first expansion, is not included.
     """
 
-    expanded: list[Node] = field(default_factory=list)
-    discovered: list[list[Node]] = field(default_factory=list)
+    expanded: list[CellT] = field(default_factory=list)
+    discovered: list[list[CellT]] = field(default_factory=list)
 
-    def open_set_after(self, step: int) -> set[Node]:
+    def open_set_after(self, step: int) -> set[CellT]:
         """Cells on the open set (discovered but not yet expanded) after ``step`` expansions."""
-        seen: set[Node] = set()
+        seen: set[CellT] = set()
         for cells in self.discovered[:step]:
             seen.update(cells)
         if self.expanded:
@@ -67,7 +67,7 @@ class SearchTrace:
 
 
 @dataclass(frozen=True)
-class SearchResult:
+class SearchResult(Generic[CellT]):
     """What a planner returns.
 
     Attributes:
@@ -80,11 +80,11 @@ class SearchResult:
     """
 
     status: SearchStatus
-    path: list[Node]
+    path: list[CellT]
     cost: float
     nodes_expanded: int
     runtime_s: float
-    trace: SearchTrace | None = None
+    trace: SearchTrace[CellT] | None = None
 
     @property
     def success(self) -> bool:
@@ -97,13 +97,13 @@ class Planner(Protocol):
 
     def __call__(
         self,
-        grid: SearchSpace,
-        start: Node,
-        goal: Node,
+        grid: SearchSpace[CellT],
+        start: CellT,
+        goal: CellT,
         *,
         connectivity: Connectivity | None = ...,
         record_trace: bool = ...,
-    ) -> SearchResult:
+    ) -> SearchResult[CellT]:
         """Plan a path from ``start`` to ``goal`` on ``grid``."""
         ...
 
@@ -112,15 +112,15 @@ class Planner(Protocol):
 
 
 def astar(
-    grid: SearchSpace,
-    start: Node,
-    goal: Node,
+    grid: SearchSpace[CellT],
+    start: CellT,
+    goal: CellT,
     *,
     heuristic: Heuristic | None = None,
     connectivity: Connectivity | None = None,
     weight: float = 1.0,
     record_trace: bool = False,
-) -> SearchResult:
+) -> SearchResult[CellT]:
     """Plan with A*, using priority ``f = g + weight * h``.
 
     Args:
@@ -157,13 +157,13 @@ def astar(
 
 
 def dijkstra(
-    grid: SearchSpace,
-    start: Node,
-    goal: Node,
+    grid: SearchSpace[CellT],
+    start: CellT,
+    goal: CellT,
     *,
     connectivity: Connectivity | None = None,
     record_trace: bool = False,
-) -> SearchResult:
+) -> SearchResult[CellT]:
     """Plan with Dijkstra's algorithm (priority ``f = g``). Always optimal.
 
     See :func:`astar` for the arguments.
@@ -180,14 +180,14 @@ def dijkstra(
 
 
 def greedy_best_first(
-    grid: SearchSpace,
-    start: Node,
-    goal: Node,
+    grid: SearchSpace[CellT],
+    start: CellT,
+    goal: CellT,
     *,
     heuristic: Heuristic | None = None,
     connectivity: Connectivity | None = None,
     record_trace: bool = False,
-) -> SearchResult:
+) -> SearchResult[CellT]:
     """Plan with Greedy Best-First search (priority ``f = h``). Fast but not optimal.
 
     It ignores the cost already travelled and always heads for whatever looks
@@ -214,15 +214,15 @@ ALGORITHMS: tuple[str, ...] = ("astar", "dijkstra", "greedy", "theta")
 
 def plan(
     algorithm: str,
-    grid: SearchSpace,
-    start: Node,
-    goal: Node,
+    grid: SearchSpace[CellT],
+    start: CellT,
+    goal: CellT,
     *,
     heuristic: Heuristic | None = None,
     connectivity: Connectivity | None = None,
     weight: float = 1.0,
     record_trace: bool = False,
-) -> SearchResult:
+) -> SearchResult[CellT]:
     """Run a planner chosen by name: ``"astar"``, ``"dijkstra"``, ``"greedy"`` or ``"theta"``.
 
     Convenient for CLIs and benchmarks. ``heuristic`` is ignored by Dijkstra
@@ -231,17 +231,43 @@ def plan(
     Raises:
         ValueError: If ``algorithm`` is unknown.
     """
-    common = {"connectivity": connectivity, "record_trace": record_trace}
     if algorithm == "astar":
-        return astar(grid, start, goal, heuristic=heuristic, weight=weight, **common)
+        return astar(
+            grid,
+            start,
+            goal,
+            heuristic=heuristic,
+            connectivity=connectivity,
+            weight=weight,
+            record_trace=record_trace,
+        )
     if algorithm == "dijkstra":
-        return dijkstra(grid, start, goal, **common)
+        return dijkstra(grid, start, goal, connectivity=connectivity, record_trace=record_trace)
     if algorithm == "greedy":
-        return greedy_best_first(grid, start, goal, heuristic=heuristic, **common)
+        return greedy_best_first(
+            grid,
+            start,
+            goal,
+            heuristic=heuristic,
+            connectivity=connectivity,
+            record_trace=record_trace,
+        )
     if algorithm == "theta":
-        from gridplan.theta_star import theta_star  # deferred: theta_star imports this module
+        # Deferred imports: theta_star imports this module.
+        from gridplan.grid import Cell, OccupancyGrid
+        from gridplan.theta_star import theta_star
 
-        return theta_star(grid, start, goal, heuristic=heuristic, **common)
+        if not isinstance(grid, OccupancyGrid):
+            raise ValueError("Theta* supports 2D grids only (its line-of-sight check is 2D)")
+        result = theta_star(
+            grid,
+            cast(Cell, start),
+            cast(Cell, goal),
+            heuristic=heuristic,
+            connectivity=connectivity,
+            record_trace=record_trace,
+        )
+        return cast("SearchResult[CellT]", result)
     raise ValueError(f"unknown algorithm {algorithm!r}; choose from {ALGORITHMS}")
 
 
@@ -249,15 +275,15 @@ def plan(
 
 
 def best_first_search(
-    grid: SearchSpace,
-    start: Node,
-    goal: Node,
+    grid: SearchSpace[CellT],
+    start: CellT,
+    goal: CellT,
     *,
     heuristic: Heuristic,
     priority: PriorityFn,
     connectivity: Connectivity | None = None,
     record_trace: bool = False,
-) -> SearchResult:
+) -> SearchResult[CellT]:
     """Generic best-first search, the engine behind every planner in this module.
 
     Open-set entries are ``(f, h, counter, cell)`` tuples in a binary heap:
@@ -304,15 +330,15 @@ def best_first_search(
     if not grid.is_free(goal):
         return _failure(SearchStatus.GOAL_INVALID, 0, t_start)
 
-    trace = SearchTrace() if record_trace else None
+    trace: SearchTrace[CellT] | None = SearchTrace() if record_trace else None
     counter = itertools.count()
     h_start = heuristic(start, goal)
-    open_heap: list[tuple[float, float, int, Node]] = [
+    open_heap: list[tuple[float, float, int, CellT]] = [
         (_heap_key(priority(0.0, h_start)), h_start, next(counter), start)
     ]
-    g_cost: dict[Node, float] = {start: 0.0}
-    came_from: dict[Node, Node] = {}
-    closed: set[Node] = set()
+    g_cost: dict[CellT, float] = {start: 0.0}
+    came_from: dict[CellT, CellT] = {}
+    closed: set[CellT] = set()
 
     while open_heap:
         cell = heapq.heappop(open_heap)[-1]
@@ -345,7 +371,7 @@ def best_first_search(
     return _failure(SearchStatus.NO_PATH, len(closed), t_start, trace)
 
 
-def reconstruct_path(came_from: dict[Node, Node], goal: Node) -> list[Node]:
+def reconstruct_path(came_from: dict[CellT, CellT], goal: CellT) -> list[CellT]:
     """Follow parent links back from ``goal`` and return the path start -> goal."""
     path = [goal]
     while path[-1] in came_from:
@@ -372,7 +398,7 @@ def _heap_key(f: float) -> float:
     return round(f, _F_DECIMALS)
 
 
-def _check_in_bounds(grid: SearchSpace, cell: Node, name: str) -> None:
+def _check_in_bounds(grid: SearchSpace[Any], cell: Any, name: str) -> None:
     if not grid.in_bounds(cell):
         raise ValueError(f"{name} {cell} is outside the grid of shape {grid.shape}")
 
@@ -386,5 +412,5 @@ def _failure(
     nodes_expanded: int,
     t_start: float,
     trace: SearchTrace | None = None,
-) -> SearchResult:
+) -> SearchResult[CellT]:
     return SearchResult(status, [], math.inf, nodes_expanded, _elapsed(t_start), trace)

@@ -31,7 +31,7 @@ unit-tested on its own; :class:`PlannerNode` only wires topics to it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any
 
 from gridplan.grid import Cell, Connectivity, OccupancyGrid
@@ -64,6 +64,39 @@ class PlannerSettings:
             raise ValueError(f"cost_weight must be non-negative, got {self.cost_weight}")
         if self.cost_weight > 0 and self.algorithm == "theta":
             raise ValueError("cost_weight > 0 needs a grid planner; Theta* is not cost-aware")
+
+
+_PARAMETER_TYPES: dict[str, type] = {"str": str, "int": int, "float": float, "bool": bool}
+
+
+def settings_from_parameters(values: dict[str, Any]) -> PlannerSettings:
+    """Build settings from ROS parameter values, converting their types leniently.
+
+    On the command line, ``-p cost_weight:=3`` arrives as an *integer*; ROS would
+    reject it for a parameter declared as a double. Parameters are therefore
+    declared with dynamic typing and converted here: integers are accepted for
+    float settings, and a float with no fractional part for int settings.
+
+    Raises:
+        ValueError: On an unknown setting or a value of the wrong kind.
+    """
+    known = {f.name: _PARAMETER_TYPES[str(f.type)] for f in fields(PlannerSettings)}
+    converted: dict[str, Any] = {}
+    for name, value in values.items():
+        if name not in known:
+            raise ValueError(f"unknown setting {name!r}")
+        converted[name] = _convert(name, value, known[name])
+    return PlannerSettings(**converted)
+
+
+def _convert(name: str, value: Any, wanted: type) -> Any:
+    if wanted is float and isinstance(value, int | float) and not isinstance(value, bool):
+        return float(value)
+    if wanted is int and isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, wanted) and not (wanted is int and isinstance(value, bool)):
+        return value
+    raise ValueError(f"parameter {name!r} must be a {wanted.__name__}, got {value!r}")
 
 
 @dataclass
@@ -151,20 +184,22 @@ def _make_node_class() -> type:
     from nav_msgs.msg import OccupancyGrid as OccupancyGridMsg
     from nav_msgs.msg import Path
     from nav_msgs.srv import GetPlan
+    from rcl_interfaces.msg import ParameterDescriptor
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
     class PlannerNode(Node):
         """Wires ROS topics and parameters to a :class:`PlannerCore`."""
 
-        def __init__(self) -> None:
-            super().__init__("gridplan_planner")
+        def __init__(self, **node_options: Any) -> None:
+            super().__init__("gridplan_planner", **node_options)
             defaults = PlannerSettings()
+            lenient = ParameterDescriptor(dynamic_typing=True)  # see settings_from_parameters
             params = {
-                name: self.declare_parameter(name, getattr(defaults, name)).value
-                for name in PlannerSettings.__dataclass_fields__
+                f.name: self.declare_parameter(f.name, getattr(defaults, f.name), lenient).value
+                for f in fields(PlannerSettings)
             }
-            self.core = PlannerCore(PlannerSettings(**params))
+            self.core = PlannerCore(settings_from_parameters(params))
             map_topic = self.declare_parameter("map_topic", "map").value
             service_name = self.declare_parameter("service_name", "gridplan/get_plan").value
             map_qos = QoSProfile(

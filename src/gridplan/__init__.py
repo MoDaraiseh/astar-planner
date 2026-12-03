@@ -1,4 +1,6 @@
-"""gridplan: A* and baseline path planners for 2D occupancy grids."""
+"""gridplan: path planning on occupancy grids for robotics."""
+
+from importlib.metadata import PackageNotFoundError, version
 
 from gridplan.dstar_lite import DStarLite, NavigationResult, navigate
 from gridplan.grid import Cell, Connectivity, OccupancyGrid
@@ -19,7 +21,10 @@ from gridplan.search import (
 from gridplan.smoothing import line_of_sight, smooth_path
 from gridplan.theta_star import theta_star
 
-__version__ = "0.1.0"
+try:
+    __version__ = version("gridplan")  # single source of truth: pyproject.toml
+except PackageNotFoundError:  # running from a source tree without installing
+    __version__ = "0.0.0"
 
 __all__ = [
     "HEURISTICS",
