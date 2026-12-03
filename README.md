@@ -15,6 +15,7 @@ its sensors. It includes:
 - **D\* Lite**: incremental replanning for a robot that discovers obstacles as it drives
 - **3D voxel grids** with 6-, 18- or 26-connectivity for A*, Dijkstra and Greedy
 - **ROS 2 adapter**: `nav_msgs/OccupancyGrid` in, `nav_msgs/Path` out, plus a ready-made planner node
+- **Nav2 global-planner plugin** (C++), so Nav2's planner_server can plan with gridplan
 - **Maps** from ASCII text, PNG images, or seeded random generators (obstacle fields, mazes)
 - **Visualizer**: obstacles, explored cells, open set and path, with a step-by-step animation
 - **Benchmark** comparing every algorithm and heuristic on the same maps
@@ -307,6 +308,56 @@ So a grid row is a y index and a column is an x index, and `origin` is the outer
 corner of cell (0, 0). gridplan's own plots draw row 0 at the top, so maps look
 vertically flipped compared with RViz. Planning is not affected.
 
+### Nav2 global-planner plugin
+
+Nav2 loads global planners as C++ plugins, so `ros2/gridplan_nav2_plugin` is a small
+C++ bridge:
+
+```
+Nav2 planner_server --createPlan()--> GridplanPlanner (C++ plugin)
+                                          | nav_msgs/srv/GetPlan
+                                          v
+                      gridplan node (Python) <-- /global_costmap/costmap
+```
+
+The plugin forwards each request to the gridplan node's `GetPlan` service and
+returns the path. The gridplan node plans on **Nav2's own costmap**, so Nav2's
+inflation is reused. Set `occupied_threshold:=99`, because Nav2 publishes cells
+where the robot would touch an obstacle ("inscribed") as 99 and lethal cells as 100.
+If gridplan finds no path, the plugin throws Nav2's `NoValidPathCouldBeFound`. A
+timeout or cancellation throws `PlannerTimedOut` or `PlannerCancelled`.
+
+Build the plugin in a ROS 2 Jazzy workspace with Nav2 installed:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+colcon build --base-paths ros2 && source install/setup.bash
+```
+
+Then add it to your Nav2 parameters, and start the gridplan node next to Nav2:
+
+```yaml
+planner_server:
+  ros__parameters:
+    planner_plugins: ["GridPlan"]
+    GridPlan:
+      plugin: "gridplan_nav2_plugin::GridplanPlanner"
+      service_name: "/gridplan/get_plan"  # default: gridplan/get_plan
+      timeout: 5.0                         # seconds to wait for gridplan
+```
+
+```bash
+gridplan-ros-planner --ros-args -p map_topic:=/global_costmap/costmap \
+  -p occupied_threshold:=99 -p algorithm:=theta
+```
+
+The gridplan node plans on the costmap as Nav2 last published it, which happens
+`publish_frequency` times per second. So a plan can be up to one publish period
+behind the live costmap. CI builds the plugin and runs a real Nav2
+`planner_server` with it: the test publishes a map and checks, through Nav2's
+`ComputePathToPose` action, that the path goes through a door and that a goal
+inside a wall is rejected (`ros2/gridplan_nav2_plugin/test/`).
+
 ### Benchmark
 
 ```powershell
@@ -479,6 +530,7 @@ src/gridplan/
   ros_node.py     ROS 2 planner node (PlannerCore + rclpy wiring)
   viz.py          plot_result, animate_search, plot_navigation, plot_result_3d
 scripts/          demo.py, demo3d.py, replan_demo.py, benchmark.py, generate_maps.py
+ros2/gridplan_nav2_plugin/   C++ Nav2 global-planner plugin (bridge to the gridplan node)
 maps/             sample maps
 tests/            pytest suite
 ```
@@ -486,10 +538,9 @@ tests/            pytest suite
 ## Roadmap
 
 Done: Weighted A\* (the `weight` parameter), obstacle inflation, path smoothing,
-Theta\*, D\* Lite, 3D voxel grids and the ROS 2 adapter. Possible next steps:
+Theta\*, D\* Lite, 3D voxel grids, the ROS 2 adapter and the Nav2 plugin. Possible next steps:
 
 - Extend Theta\*, D\* Lite, inflation and smoothing to 3D
-- A Nav2 global-planner plugin, so gridplan can be used inside the Nav2 stack
 - A cost-aware search that uses the full 0–100 map values instead of a threshold
 
 ## License
