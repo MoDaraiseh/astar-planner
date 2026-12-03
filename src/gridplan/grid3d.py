@@ -78,8 +78,8 @@ class VoxelGrid:
         array = np.array(self.occupied, dtype=bool)
         if array.ndim != 3:
             raise ValueError(f"occupied must be 3D, got shape {array.shape}")
-        if self.resolution <= 0:
-            raise ValueError(f"resolution must be positive, got {self.resolution}")
+        if not (math.isfinite(self.resolution) and self.resolution > 0):
+            raise ValueError(f"resolution must be positive and finite, got {self.resolution}")
         array.flags.writeable = False
         object.__setattr__(self, "occupied", array)
 
@@ -90,13 +90,31 @@ class VoxelGrid:
 
     @classmethod
     def from_layers(cls, layers: Sequence[OccupancyGrid]) -> VoxelGrid:
-        """Stack 2D grids (bottom layer first) into a voxel grid."""
+        """Stack 2D grids (bottom layer first) into a voxel grid.
+
+        The layers must share a shape and a resolution; the bottom layer's world
+        origin is kept (with ``z = 0``), so the voxel grid stays in the same map
+        frame as the 2D grids it was built from.
+
+        Raises:
+            ValueError: If ``layers`` is empty, or the layers differ in shape or
+                resolution.
+        """
         if not layers:
             raise ValueError("need at least one layer")
         shapes = {layer.shape for layer in layers}
         if len(shapes) != 1:
             raise ValueError(f"all layers must have the same shape, got {sorted(shapes)}")
-        return cls(np.stack([layer.occupied for layer in layers]), resolution=layers[0].resolution)
+        resolutions = {layer.resolution for layer in layers}
+        if len(resolutions) != 1:
+            raise ValueError(f"all layers must have the same resolution, got {sorted(resolutions)}")
+        _, origin_y = layers[0].origin
+        origin_x = layers[0].origin[0]
+        return cls(
+            np.stack([layer.occupied for layer in layers]),
+            resolution=layers[0].resolution,
+            origin=(origin_x, origin_y, 0.0),
+        )
 
     @property
     def shape(self) -> tuple[int, int, int]:
@@ -113,7 +131,15 @@ class VoxelGrid:
         return self.in_bounds(cell) and not self.occupied[cell]
 
     def layer(self, index: int) -> OccupancyGrid:
-        """One horizontal slice as a 2D grid."""
+        """One horizontal slice as a 2D grid.
+
+        Raises:
+            IndexError: If ``index`` is outside ``0 .. layers - 1`` (a negative
+                index would otherwise silently return a layer from the top).
+        """
+        layers = self.shape[0]
+        if not 0 <= index < layers:
+            raise IndexError(f"layer {index} is outside the grid of shape {self.shape}")
         return OccupancyGrid(self.occupied[index], resolution=self.resolution)
 
     def neighbors(
@@ -152,5 +178,13 @@ def random_voxel_grid(
         raise ValueError(f"density must be in [0, 1], got {density}")
     occupied = np.random.default_rng(seed).random(shape) < density
     for cell in keep_free:
-        occupied[cell] = False
+        try:
+            layer, row, col = cell
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"keep_free entries must be (layer, row, col) cells, got {cell!r}"
+            ) from exc
+        if not (0 <= layer < shape[0] and 0 <= row < shape[1] and 0 <= col < shape[2]):
+            raise ValueError(f"keep_free cell {cell} is outside the grid of shape {shape}")
+        occupied[layer, row, col] = False
     return VoxelGrid(occupied)

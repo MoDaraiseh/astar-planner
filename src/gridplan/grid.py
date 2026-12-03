@@ -137,8 +137,8 @@ class OccupancyGrid:
         array = np.array(self.occupied, dtype=bool)  # always copies
         if array.ndim != 2:
             raise ValueError(f"occupied must be 2D, got shape {array.shape}")
-        if self.resolution <= 0:
-            raise ValueError(f"resolution must be positive, got {self.resolution}")
+        if not (math.isfinite(self.resolution) and self.resolution > 0):
+            raise ValueError(f"resolution must be positive and finite, got {self.resolution}")
         array.flags.writeable = False
         object.__setattr__(self, "occupied", array)
         if self.cost_weight < 0 or not math.isfinite(self.cost_weight):
@@ -147,7 +147,9 @@ class OccupancyGrid:
             costs = np.array(self.costs, dtype=float)
             if costs.shape != array.shape:
                 raise ValueError(f"costs shape {costs.shape} != grid shape {array.shape}")
-            if not np.all(np.isfinite(costs)) or costs.min() < 0 or costs.max() > 1:
+            if costs.size and (
+                not np.all(np.isfinite(costs)) or costs.min() < 0 or costs.max() > 1
+            ):
                 raise ValueError("costs must be finite and within [0, 1]")
             costs.flags.writeable = False
             object.__setattr__(self, "costs", costs)
@@ -223,7 +225,12 @@ class OccupancyGrid:
 
         Yields:
             ``(neighbor, step_cost)`` pairs in a fixed, deterministic order.
+
+        Raises:
+            ValueError: If ``cell`` is outside the grid or ``connectivity`` is not 2D.
         """
+        if not self.in_bounds(cell):
+            raise ValueError(f"{cell} is outside the grid of shape {self.shape}")
         check_connectivity(connectivity, 2)
         moves = free_neighbors(self.occupied, cell, connectivity)
         if not self.is_cost_aware:
@@ -244,6 +251,7 @@ def free_neighbors(
     Exists so planners that keep their own *mutable* map, like D* Lite, use
     exactly the same moves and corner-cutting rule as everything else.
     """
+    check_connectivity(connectivity, 2)
     rows, cols = occupied.shape
 
     def is_free(r: int, c: int) -> bool:
@@ -268,6 +276,7 @@ def adjacent_cells(
     shape: tuple[int, int], cell: Cell, connectivity: Connectivity = Connectivity.EIGHT
 ) -> Iterator[Cell]:
     """In-bounds cells one move away from ``cell``, ignoring obstacles."""
+    check_connectivity(connectivity, 2)
     rows, cols = shape
     steps = _ORTHOGONAL_STEPS + (_DIAGONAL_STEPS if connectivity is Connectivity.EIGHT else ())
     for d_row, d_col in steps:

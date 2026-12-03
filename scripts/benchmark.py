@@ -27,6 +27,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import math
 import statistics
 import sys
 import time
@@ -106,6 +107,8 @@ def random_problems(count: int, shape: tuple[int, int], density: float) -> list[
     problems = []
     for seed in range(count):
         probe = random_grid(shape, density, seed)
+        if probe.occupied.all():
+            continue  # nothing left to plan on (density 1.0)
         corners = corner_endpoints(probe)
         grid = random_grid(shape, density, seed, keep_free=corners)
         problems.append(Problem(f"random-{seed}", grid, *corners))
@@ -182,8 +185,8 @@ def benchmark_random(problems, configs, connectivity, repeats) -> list[list[str]
     for problem in problems:
         measured = {c: run(problem, c, connectivity, repeats) for c in configs}
         optimal = measured[Config("dijkstra")][0].cost
-        if optimal == float("inf"):
-            continue
+        if not math.isfinite(optimal) or optimal <= 0:
+            continue  # no path, or start == goal: a ratio would divide by zero
         solved += 1
         for config, (result, ms) in measured.items():
             s = stats[config]
@@ -208,7 +211,11 @@ def benchmark_random(problems, configs, connectivity, repeats) -> list[list[str]
     return rows
 
 
-def benchmark_costs(weights: Sequence[float], cost_radius: float = 0.6) -> list[list[str]]:
+def benchmark_costs(
+    weights: Sequence[float],
+    connectivity: Connectivity,
+    cost_radius: float = 0.6,
+) -> list[list[str]]:
     """Rows for A* (+ cost-aware smoothing) on the warehouse at several cost weights."""
     grid = load_png(MAPS_DIR / "warehouse.png", resolution=0.1)
     start, goal = (5, 5), (54, 84)
@@ -218,7 +225,7 @@ def benchmark_costs(weights: Sequence[float], cost_radius: float = 0.6) -> list[
     for weight in weights:
         costed = grid.with_costs(costs, weight)
         t0 = time.perf_counter()
-        result = plan("astar", costed, start, goal)
+        result = plan("astar", costed, start, goal, connectivity=connectivity)
         path = smooth_path(costed, result.path)
         ms = (time.perf_counter() - t0) * 1e3
         clearance = [min(float(distance[c]), 2.0) for c in path_cells(path)]
@@ -299,7 +306,23 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--skip-replanning", action="store_true", help="skip the D* Lite replanning section"
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.repeats < 1:
+        parser.error(f"--repeats must be >= 1, got {args.repeats}")
+    if args.random_count < 1:
+        parser.error(f"--random-count must be >= 1, got {args.random_count}")
+    if not 0.0 <= args.density <= 1.0:
+        parser.error(f"--density must be in [0, 1], got {args.density}")
+    if not (math.isfinite(args.sensor_range) and args.sensor_range >= 0):
+        parser.error(f"--sensor-range must be finite and non-negative, got {args.sensor_range}")
+    try:
+        shape = tuple(int(x) for x in args.random_size.lower().split("x"))
+    except ValueError:
+        shape = ()
+    if len(shape) != 2 or min(shape) < 1:
+        parser.error(f"--random-size must be ROWSxCOLS with both >= 1, got {args.random_size!r}")
+    args.shape = shape
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -317,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print()
 
-    shape = tuple(int(x) for x in args.random_size.lower().split("x"))
+    shape = args.shape
     problems = random_problems(args.random_count, shape, args.density)
     print(
         f"== random {shape[0]}x{shape[1]}, density {args.density}, "
@@ -327,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
     print("\n== cost-aware planning: warehouse, 0.1 m cells, costs within 0.6 m of obstacles")
     print("   (A* + cost-aware smoothing; length and clearance in metres)")
     headers = ["config", "expanded", "length", "min clr", "mean clr", "ms"]
-    print(format_table(headers, benchmark_costs([0, 1, 3, 10])))
+    print(format_table(headers, benchmark_costs([0, 1, 3, 10], connectivity)))
     if not args.skip_replanning:
         print(f"\n== replanning in an unknown map (sensor range {args.sensor_range} cells)")
         headers = ["map/planner", "reached", "driven", "replans", "expanded", "ms"]

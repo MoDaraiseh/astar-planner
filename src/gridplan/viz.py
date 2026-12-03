@@ -458,6 +458,7 @@ def animate_search(
         with_search_layers=True,
         with_inflation=inflated is not None,
         with_smoothed=bool(smoothed),
+        with_costs=grid.costs is not None,
     )
     total = len(result.trace.expanded)
 

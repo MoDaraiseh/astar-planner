@@ -139,10 +139,12 @@ def astar(
         The search result.
 
     Raises:
-        ValueError: If ``start`` or ``goal`` is out of bounds, or ``weight`` is negative.
+        ValueError: If ``start`` or ``goal`` is out of bounds, or ``weight`` is
+            negative or not finite (a NaN weight silently destroys the heap
+            order and returns a non-optimal path).
     """
-    if weight < 0:
-        raise ValueError(f"weight must be non-negative, got {weight}")
+    if not (math.isfinite(weight) and weight >= 0):
+        raise ValueError(f"weight must be finite and non-negative, got {weight}")
     connectivity = resolve_connectivity(grid, connectivity)
     h = heuristic if heuristic is not None else default_heuristic(connectivity)
     return best_first_search(
@@ -325,12 +327,12 @@ def best_first_search(
     connectivity = resolve_connectivity(grid, connectivity)
     _check_in_bounds(grid, start, "start")
     _check_in_bounds(grid, goal, "goal")
-    if not grid.is_free(start):
-        return _failure(SearchStatus.START_INVALID, 0, t_start)
-    if not grid.is_free(goal):
-        return _failure(SearchStatus.GOAL_INVALID, 0, t_start)
-
     trace: SearchTrace[CellT] | None = SearchTrace() if record_trace else None
+    if not grid.is_free(start):
+        return _failure(SearchStatus.START_INVALID, 0, t_start, trace)
+    if not grid.is_free(goal):
+        return _failure(SearchStatus.GOAL_INVALID, 0, t_start, trace)
+
     counter = itertools.count()
     h_start = heuristic(start, goal)
     open_heap: list[tuple[float, float, int, CellT]] = [
@@ -372,9 +374,16 @@ def best_first_search(
 
 
 def reconstruct_path(came_from: dict[CellT, CellT], goal: CellT) -> list[CellT]:
-    """Follow parent links back from ``goal`` and return the path start -> goal."""
+    """Follow parent links back from ``goal`` and return the path start -> goal.
+
+    Raises:
+        ValueError: If ``came_from`` contains a cycle (it cannot come from the
+            built-in planners, but it is a public helper).
+    """
     path = [goal]
     while path[-1] in came_from:
+        if len(path) > len(came_from):
+            raise ValueError(f"came_from contains a cycle reaching {goal}")
         path.append(came_from[path[-1]])
     path.reverse()
     return path

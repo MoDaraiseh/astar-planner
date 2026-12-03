@@ -201,3 +201,34 @@ def test_replanning_stress_on_open_maps(seed):
         planner.update_cells(changes)
         result = planner.plan()
         assert_matches_dijkstra(result, OccupancyGrid(occupied), start, goal, connectivity)
+
+
+# --- input validation ---------------------------------------------------------
+
+
+def test_update_cells_rejects_a_negative_cell():
+    planner = DStarLite(OccupancyGrid.empty(5, 5), (0, 0), (4, 4))
+    with pytest.raises(ValueError, match="outside"):
+        planner.update_cells({(-1, 0): True})
+    assert not planner.grid.occupied[4, 0]  # numpy would have wrapped here
+
+
+def test_rejects_3d_connectivity():
+    with pytest.raises(ValueError, match="3D"):
+        DStarLite(OccupancyGrid.empty(3, 3), (0, 0), (2, 2), connectivity=Connectivity.SIX)
+
+
+def test_float_start_cell_rejected():
+    with pytest.raises(ValueError, match="integers"):
+        DStarLite(OccupancyGrid.empty(5, 5), (0.5, 0.5), (4, 4))  # type: ignore[arg-type]
+
+
+def test_navigate_rejects_a_known_map_of_another_shape():
+    with pytest.raises(ValueError, match="shape"):
+        navigate(OccupancyGrid.empty(5, 5), (0, 0), (4, 4), known=OccupancyGrid.empty(8, 8))
+
+
+@pytest.mark.parametrize("sensor_range", [-1.0, float("nan")])
+def test_navigate_rejects_a_bad_sensor_range(sensor_range):
+    with pytest.raises(ValueError, match="sensor_range"):
+        navigate(OccupancyGrid.empty(4, 4), (0, 0), (3, 3), sensor_range=sensor_range)

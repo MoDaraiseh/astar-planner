@@ -14,6 +14,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import time
 from pathlib import Path
@@ -26,7 +27,12 @@ from gridplan.maps import corner_endpoints, load_ascii, load_png, random_grid
 
 
 def parse_shape(text: str) -> tuple[int, int]:
-    rows, cols = (int(part) for part in text.lower().split("x"))
+    try:
+        rows, cols = (int(part) for part in text.lower().split("x"))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected ROWSxCOLS, got {text!r}") from exc
+    if rows < 1 or cols < 1:
+        raise argparse.ArgumentTypeError(f"rows and cols must be >= 1, got {text!r}")
     return rows, cols
 
 
@@ -60,14 +66,23 @@ def load(args: argparse.Namespace) -> tuple[OccupancyGrid, Cell, Cell]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not 0.0 <= args.density <= 1.0:
+        parser.error(f"--density must be in [0, 1], got {args.density}")
+    if not (math.isfinite(args.sensor_range) and args.sensor_range >= 0):
+        parser.error(f"--sensor-range must be finite and non-negative, got {args.sensor_range}")
     if args.no_show:
         matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     from gridplan.viz import plot_navigation
 
-    grid, start, goal = load(args)
+    try:
+        grid, start, goal = load(args)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     connectivity = Connectivity(args.conn)
     runs = {}
     print(f"{'planner':<8} {'reached':>7} {'driven':>8} {'replans':>7} {'expanded':>9} {'ms':>7}")

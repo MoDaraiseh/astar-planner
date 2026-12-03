@@ -247,3 +247,24 @@ def test_reconstruct_path():
 def test_path_cost():
     assert path_cost([(0, 0), (0, 1), (1, 2)]) == pytest.approx(1 + SQRT2)
     assert path_cost([(3, 3)]) == 0.0
+
+
+# --- input validation ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("weight", [float("nan"), float("inf")])
+def test_non_finite_weight_rejected(weight):
+    with pytest.raises(ValueError, match="weight"):
+        astar(OccupancyGrid.empty(3, 3), (0, 0), (2, 2), weight=weight)
+
+
+def test_invalid_endpoint_still_records_an_empty_trace(make_grid):
+    result = astar(make_grid(["#.."]), (0, 0), (0, 2), record_trace=True)
+    assert result.status is SearchStatus.START_INVALID
+    assert result.trace is not None
+    assert result.trace.expanded == []
+
+
+def test_reconstruct_path_rejects_a_cycle():
+    with pytest.raises(ValueError, match="cycle"):
+        reconstruct_path({(0, 0): (0, 1), (0, 1): (0, 0)}, (0, 0))

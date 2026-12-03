@@ -119,3 +119,29 @@ def test_neighbor_order_is_deterministic():
     first = list(grid.neighbors((1, 1), Connectivity.EIGHT))
     second = list(grid.neighbors((1, 1), Connectivity.EIGHT))
     assert first == second
+
+
+# --- validation ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("resolution", [float("nan"), float("inf")])
+def test_rejects_non_finite_resolution(resolution):
+    with pytest.raises(ValueError, match="resolution"):
+        OccupancyGrid(np.zeros((2, 2), dtype=bool), resolution=resolution)
+
+
+def test_with_costs_accepts_an_empty_grid():
+    grid = OccupancyGrid.empty(0, 5).with_costs(np.zeros((0, 5)))
+    assert grid.costs is not None and grid.costs.shape == (0, 5)
+
+
+def test_neighbors_outside_the_grid_raise():
+    with pytest.raises(ValueError, match="outside"):
+        list(OccupancyGrid.empty(3, 3).neighbors((-1, 0)))
+
+
+def test_free_neighbors_rejects_3d_connectivity():
+    from gridplan.grid import free_neighbors
+
+    with pytest.raises(ValueError, match="3D"):
+        list(free_neighbors(np.zeros((3, 3), dtype=bool), (1, 1), Connectivity.SIX))

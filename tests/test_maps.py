@@ -184,3 +184,41 @@ def test_sample_png_map_is_solvable():
     assert grid.shape == (60, 90)
     rows, cols = grid.shape
     assert astar(grid, (1, 1), (rows - 2, cols - 2)).success
+
+
+# --- input robustness ---------------------------------------------------------
+
+
+def test_parse_ascii_accepts_crlf_text():
+    assert parse_ascii("\r\n" + SAMPLE.replace("\n", "\r\n") + "\r\n").grid.shape == (3, 4)
+
+
+def test_load_ascii_accepts_a_utf8_bom(tmp_path):
+    path = tmp_path / "map.txt"
+    path.write_bytes(b"\xef\xbb\xbf" + SAMPLE.encode())
+    assert load_ascii(path).grid.shape == (3, 4)
+
+
+def test_image_to_gray_scales_16_bit_images():
+    gray = image_to_gray(np.array([[0, 32768, 65535]], dtype=np.uint16))
+    np.testing.assert_allclose(gray, [[0.0, 32768 / 65535, 1.0]])
+
+
+def test_image_to_gray_never_exceeds_one():
+    assert image_to_gray(np.full((1, 1, 3), 1.0)).max() == pytest.approx(1.0)
+
+
+def test_to_ascii_rejects_markers_it_cannot_render():
+    grid = OccupancyGrid.from_array([[False, True]])
+    with pytest.raises(ValueError, match="obstacle"):
+        to_ascii(GridMap(grid, (0, 1)))
+    with pytest.raises(ValueError, match="outside"):
+        to_ascii(GridMap(grid, (0, -1)))
+    with pytest.raises(ValueError, match="same cell"):
+        to_ascii(GridMap(grid, (0, 0), (0, 0)))
+
+
+@pytest.mark.parametrize("keep_free", [[(-1, 0)], [(0, 5)], [(0, 0, 0)]])
+def test_random_grid_rejects_bad_keep_free_cells(keep_free):
+    with pytest.raises(ValueError, match="keep_free"):
+        random_grid((5, 5), 0.5, seed=0, keep_free=keep_free)

@@ -465,3 +465,37 @@ def test_parameters_convert_leniently():
         settings_from_parameters({"cost_weight": True})
     with pytest.raises(ValueError, match="unknown"):
         settings_from_parameters({"speed": 1.0})
+
+
+# --- pose spacing ---------------------------------------------------------------
+
+
+def test_poses_can_be_densified_to_a_spacing():
+    poses = path_to_poses(GRID, [(0, 0), (2, 0)], spacing=0.5)  # 1 m at 0.5 m/cell
+    points = [(x, y) for x, y, _ in poses]
+    assert len(points) == 3  # two 0.5 m segments
+    assert points[0] == pytest.approx((-0.75, 2.25))
+    assert points[-1] == pytest.approx((-0.75, 3.25))
+    for a, b in zip(points, points[1:], strict=False):
+        assert math.dist(a, b) == pytest.approx(0.5)
+
+
+def test_pose_spacing_must_be_positive_and_finite():
+    with pytest.raises(ValueError, match="spacing"):
+        path_to_poses(GRID, [(0, 0)], spacing=0.0)
+    with pytest.raises(ValueError, match="spacing"):
+        path_to_poses(GRID, [(0, 0)], spacing=float("nan"))
+
+
+def test_path_to_poses_rejects_cells_outside_the_grid():
+    with pytest.raises(ValueError, match="outside"):
+        path_to_poses(GRID, [(0, 0), (4, 0)])  # GRID has 4 rows
+
+
+def test_zero_sized_maps_rejected(msgs):
+    msg = msgs.OccupancyGrid()
+    msg.info.width, msg.info.height = 0, 5
+    msg.info.resolution = 0.1
+    msg.data = []
+    with pytest.raises(ValueError, match="positive width"):
+        grid_from_msg(msg)

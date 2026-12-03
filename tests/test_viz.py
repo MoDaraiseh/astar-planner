@@ -371,3 +371,16 @@ def test_demo_cost_weight_reports_clearance():
         line = next(x for x in completed.stdout.splitlines() if x.startswith("clearance"))
         runs[weight] = float(line.split("mean ")[1].split(" ")[0])
     assert runs["3"] > runs["0"] + 0.1
+
+
+def test_animated_cost_aware_search_keeps_the_cost_legend(tmp_path):
+    from gridplan.inflation import proximity_costs
+
+    costs = proximity_costs(GRID, radius=2.0)
+    costed = GRID.with_costs(costs, weight=2.0)
+    result = astar(costed, START, GOAL, record_trace=True)
+    _, ax = plt.subplots()
+    anim = animate_search(costed, result, START, GOAL, ax=ax, hold_frames=1)
+    labels = [text.get_text() for text in ax.get_legend().get_texts()]
+    assert "high cost" in labels
+    anim.save(tmp_path / "costs.gif", writer="pillow", fps=10)  # render, so teardown is quiet

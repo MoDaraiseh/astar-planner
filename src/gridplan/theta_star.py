@@ -82,13 +82,13 @@ def theta_star(
     t_start = time.perf_counter()
     _check_in_bounds(grid, start, "start")
     _check_in_bounds(grid, goal, "goal")
+    trace: SearchTrace[Cell] | None = SearchTrace() if record_trace else None
     if not grid.is_free(start):
-        return _failure(SearchStatus.START_INVALID, 0, t_start)
+        return _failure(SearchStatus.START_INVALID, 0, t_start, trace)
     if not grid.is_free(goal):
-        return _failure(SearchStatus.GOAL_INVALID, 0, t_start)
+        return _failure(SearchStatus.GOAL_INVALID, 0, t_start, trace)
 
     h = heuristic if heuristic is not None else euclidean
-    trace: SearchTrace[Cell] | None = SearchTrace() if record_trace else None
     counter = itertools.count()
     g_cost: dict[Cell, float] = {start: 0.0}
     parent: dict[Cell, Cell] = {}  # the start has no parent

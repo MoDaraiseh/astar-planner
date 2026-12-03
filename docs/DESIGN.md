@@ -63,7 +63,16 @@ length, so every heuristic above stays admissible.
 - **Smoothing** uses an exact integer line traversal; a line passing exactly through
   a corner checks both side cells. On a cost-aware grid a shortcut is only taken if
   it costs no more than the stretch it replaces, measured the same way on both sides,
-  so smoothing can never raise the weighted cost.
+  so smoothing can never raise the weighted cost. `smooth_path` validates the path
+  against the grid it is given, so a path from another map (say, the plain grid while
+  smoothing against the inflated one) raises instead of producing blocked segments.
+- **Preprocessing stays outside the planners.** `downsample` builds a conservative
+  coarse grid: a coarse cell is blocked if any cell it covers is, costs take the
+  maximum, and `origin` is kept while `resolution` is scaled, so coarse indices still
+  describe the same world area. `nearest_free` walks the grid breadth-first and
+  returns the free cell with the smallest straight-line distance to the start,
+  breaking ties by cell order. Both are plain functions on an `OccupancyGrid`; the
+  search engine does not know about them.
 
 ## D* Lite
 
