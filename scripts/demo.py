@@ -5,6 +5,7 @@ Examples:
     python scripts/demo.py --map maps/trap.txt --algo greedy --animate
     python scripts/demo.py --map maps/warehouse.png --conn 4 --save out/warehouse.png
     python scripts/demo.py --random 40x60 --density 0.25 --seed 3 --animate --save out/r.gif
+    python scripts/demo.py --map maps/warehouse.png --resolution 0.1 --robot-radius 0.25
 """
 
 from __future__ import annotations
@@ -17,8 +18,9 @@ import matplotlib
 
 from gridplan.grid import Cell, Connectivity, OccupancyGrid
 from gridplan.heuristics import HEURISTICS, is_admissible
+from gridplan.inflation import inflate
 from gridplan.maps import corner_endpoints, load_ascii, load_png, random_grid
-from gridplan.search import ALGORITHMS, SearchResult, plan
+from gridplan.search import ALGORITHMS, SearchResult, SearchStatus, plan
 
 
 def parse_cell(text: str) -> Cell:
@@ -46,14 +48,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--heuristic", choices=sorted(HEURISTICS), default=None)
     parser.add_argument("--conn", type=int, choices=(4, 8), default=8, help="connectivity")
     parser.add_argument("--weight", type=float, default=1.0, help="A* heuristic weight")
+    parser.add_argument("--resolution", type=float, default=1.0, help="metres per cell")
+    parser.add_argument("--robot-radius", type=float, default=0.0, help="robot radius in metres")
+    parser.add_argument(
+        "--inflate-border", action="store_true", help="also keep the robot away from the map edge"
+    )
     parser.add_argument("--animate", action="store_true", help="animate the search")
     parser.add_argument("--save", type=Path, help="save to .png (plot) or .gif (animation)")
     parser.add_argument("--no-show", action="store_true", help="do not open a window")
     return parser
 
 
-def load_map(args: argparse.Namespace) -> tuple[OccupancyGrid, Cell, Cell]:
-    """Load or generate the map; endpoints come from flags, then the file, then corners."""
+def load_map(args: argparse.Namespace) -> tuple[OccupancyGrid, Cell | None, Cell | None]:
+    """Load or generate the map, with any start/goal given by flags or the file."""
     file_start = file_goal = None
     if args.random is not None:
         grid = random_grid(args.random, args.density, args.seed)
@@ -64,10 +71,22 @@ def load_map(args: argparse.Namespace) -> tuple[OccupancyGrid, Cell, Cell]:
     else:
         grid_map = load_ascii(args.map)
         grid, file_start, file_goal = grid_map.grid, grid_map.start, grid_map.goal
-    default_start, default_goal = corner_endpoints(grid)
-    start = args.start or file_start or default_start
-    goal = args.goal or file_goal or default_goal
-    return grid, start, goal
+    grid = OccupancyGrid(grid.occupied, resolution=args.resolution, origin=grid.origin)
+    return grid, args.start or file_start, args.goal or file_goal
+
+
+def build_planning_grid(args: argparse.Namespace, grid: OccupancyGrid) -> OccupancyGrid | None:
+    """The inflated grid, or None when the robot is a point (radius 0)."""
+    if args.robot_radius <= 0:
+        return None
+    inflated = inflate(grid, args.robot_radius, border_is_obstacle=args.inflate_border)
+    added = int(inflated.occupied.sum() - grid.occupied.sum())
+    radius_cells = args.robot_radius / grid.resolution
+    print(
+        f"inflation      radius {args.robot_radius} m = {radius_cells:.2f} cells, "
+        f"+{added} blocked cells"
+    )
+    return inflated
 
 
 def report(args: argparse.Namespace, result: SearchResult) -> None:
@@ -96,10 +115,19 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     grid, start, goal = load_map(args)
+    inflated = build_planning_grid(args, grid)
+    planning_grid = inflated if inflated is not None else grid
+    if planning_grid.occupied.all():
+        print("error: no free cells left; the robot is too large for this map", file=sys.stderr)
+        return 2
+    # Default endpoints are picked on the grid actually searched, so they are
+    # never inside the inflation zone.
+    default_start, default_goal = corner_endpoints(planning_grid)
+    start, goal = start or default_start, goal or default_goal
     heuristic = HEURISTICS[args.heuristic] if args.heuristic else None
     result = plan(
         args.algo,
-        grid,
+        planning_grid,
         start,
         goal,
         heuristic=heuristic,
@@ -108,16 +136,21 @@ def main(argv: list[str] | None = None) -> int:
         record_trace=True,
     )
     report(args, result)
+    if result.status in (SearchStatus.START_INVALID, SearchStatus.GOAL_INVALID):
+        which = "start" if result.status is SearchStatus.START_INVALID else "goal"
+        cell = start if which == "start" else goal
+        zone = "an obstacle or its inflation zone" if inflated is not None else "an obstacle"
+        print(f"hint           the {which} {cell} is inside {zone}")
 
     if args.save is not None:
         args.save.parent.mkdir(parents=True, exist_ok=True)
     if args.animate:
-        anim = animate_search(grid, result, start, goal)
+        anim = animate_search(grid, result, start, goal, inflated=inflated)
         if args.save is not None:
             anim.save(args.save, writer="pillow", fps=20)
             print(f"saved          {args.save}")
     else:
-        ax = plot_result(grid, result, start, goal)
+        ax = plot_result(grid, result, start, goal, inflated=inflated)
         if args.save is not None:
             ax.figure.savefig(args.save, dpi=120, bbox_inches="tight")
             print(f"saved          {args.save}")

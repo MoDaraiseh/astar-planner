@@ -2,6 +2,7 @@
 
 from gridplan.grid import Cell, Connectivity, OccupancyGrid
 from gridplan.heuristics import HEURISTICS, default_heuristic, is_admissible
+from gridplan.inflation import inflate
 from gridplan.search import (
     Planner,
     SearchResult,
@@ -31,6 +32,7 @@ __all__ = [
     "default_heuristic",
     "dijkstra",
     "greedy_best_first",
+    "inflate",
     "is_admissible",
     "path_cost",
 ]

@@ -9,6 +9,7 @@ its sensors. It includes:
 - **A\*** with 4- or 8-connectivity (diagonals cost √2, no corner-cutting past obstacles)
 - **Pluggable heuristics**: Manhattan, Euclidean, Octile, Chebyshev and zero
 - **Baselines**: Dijkstra and Greedy Best-First, with the same interface
+- **Obstacle inflation** by robot radius, so a round robot can be planned as a point
 - **Maps** from ASCII text, PNG images, or seeded random generators (obstacle fields, mazes)
 - **Visualizer**: obstacles, explored cells, open set and path, with a step-by-step animation
 - **Benchmark** comparing every algorithm and heuristic on the same maps
@@ -85,6 +86,37 @@ A start or goal outside the grid raises `ValueError`.
 
 Options: `--algo {astar,dijkstra,greedy}`, `--heuristic {manhattan,euclidean,octile,chebyshev,zero}`,
 `--conn {4,8}`, `--weight W` (Weighted A*), `--start ROW,COL`, `--goal ROW,COL`, `--no-show`.
+
+### Robot radius (obstacle inflation)
+
+The planners treat the robot as a point. To plan for a round robot, first grow every
+obstacle by the robot's radius, then plan on the result:
+
+```python
+from gridplan import astar, inflate
+from gridplan.maps import load_png
+
+grid = load_png("maps/warehouse.png", resolution=0.1)  # 0.1 m per cell
+safe = inflate(grid, robot_radius=0.25)  # metres -> 2.5 cells
+result = astar(safe, (5, 5), (54, 84))
+```
+
+A cell is blocked if a robot centred on it would overlap an obstacle cell. Just
+touching an obstacle is allowed. If the start or goal is too close to a wall, the
+result is `START_INVALID` or `GOAL_INVALID`. Pass `border_is_obstacle=True` to keep
+the robot away from the edge of the map too.
+
+On the command line, add `--resolution` and `--robot-radius`:
+
+```powershell
+.venv\Scripts\python scripts/demo.py --map maps/warehouse.png --resolution 0.1 --robot-radius 0.25
+```
+
+![Inflated warehouse](docs/warehouse_inflated.png)
+
+The gray inflation zone closes the 0.4 m gaps between shelf units, so a robot with
+a 0.25 m radius has to go around the outer aisle. Its path costs 133.7 instead of
+116.5 for a point robot.
 
 ### Benchmark
 
@@ -202,6 +234,7 @@ src/gridplan/
   heuristics.py   heuristics + admissibility table
   search.py       best-first engine, astar / dijkstra / greedy_best_first, plan()
   maps.py         ASCII / PNG I/O, random_grid, random_maze
+  inflation.py    inflate (robot radius -> configuration space)
   viz.py          plot_result, animate_search
 scripts/          demo.py, benchmark.py, generate_maps.py
 maps/             sample maps
@@ -210,10 +243,9 @@ tests/            pytest suite
 
 ## Roadmap
 
-The current design leaves room for these extensions:
+Obstacle inflation is done (see above). The current design leaves room for these extensions:
 
 - Weighted A\* (the `weight` parameter already exists)
-- Inflating obstacles by the robot's radius
 - Path smoothing
 - Theta\* (any-angle paths)
 - D\* Lite (replanning)
