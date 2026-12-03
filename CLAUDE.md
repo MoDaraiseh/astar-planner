@@ -16,12 +16,14 @@ python -m venv .venv                                         # once
 .venv\Scripts\python scripts/demo.py --map maps/maze.txt     # plot a plan
 .venv\Scripts\python scripts/demo.py --map maps/trap.txt --algo greedy --animate
 .venv\Scripts\python scripts/benchmark.py                    # comparison table
+.venv\Scripts\python scripts/replan_demo.py --map maps/trap.txt  # D* Lite vs A* replanning
 .venv\Scripts\python scripts/generate_maps.py                # regenerate maps/
 ```
 
 ## Layout
 
-- `src/gridplan/grid.py`: `OccupancyGrid`, `Connectivity`, `neighbors()` (no corner-cutting).
+- `src/gridplan/grid.py`: `OccupancyGrid`, `Connectivity`, `neighbors()` (no corner-cutting);
+  `free_neighbors()` is the single source of the move rule, also used on D* Lite's mutable map.
 - `src/gridplan/heuristics.py`: heuristics, `HEURISTICS` registry, `ADMISSIBLE` table.
 - `src/gridplan/search.py`: `best_first_search` engine, the `astar`, `dijkstra` and
   `greedy_best_first` planners, the `plan()` dispatcher, and `SearchResult`.
@@ -31,7 +33,11 @@ python -m venv .venv                                         # once
 - `src/gridplan/smoothing.py`: `smooth_path` (greedy line-of-sight shortcutting),
   `line_of_sight`, `supercover_cells` (exact integer traversal; corner crossings check both
   side cells, matching no-corner-cutting). Smooth against the grid that was searched.
-- `src/gridplan/viz.py`: `plot_result`, `animate_search`, `trace_frames`, `COLORS`.
+- `src/gridplan/theta_star.py`: `theta_star` (any-angle A*; default heuristic Euclidean,
+  because Octile is inadmissible for any-angle paths). Reuses search.py internals.
+- `src/gridplan/dstar_lite.py`: `DStarLite` (optimized D* Lite with a lazy-deletion heap and its
+  own mutable map) and `navigate()` (sensor-range exploration with D* Lite or A*).
+- `src/gridplan/viz.py`: `plot_result`, `animate_search`, `plot_navigation`, `trace_frames`, `COLORS`.
 - `tests/conftest.py`: holds `reference_costs`, an independent Dijkstra used as ground
   truth. Do not replace it with `gridplan.search`.
 

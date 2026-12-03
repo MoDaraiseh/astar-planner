@@ -95,7 +95,7 @@ def report(args: argparse.Namespace, result: SearchResult) -> None:
     heuristic = args.heuristic or "default"
     print(f"algorithm      {args.algo}  (connectivity {args.conn}, heuristic {heuristic})")
     print(f"status         {result.status.value}")
-    print(f"path cost      {result.cost:.3f}  ({len(result.path)} cells)")
+    print(f"path cost      {result.cost:.3f}  ({len(result.path)} points)")
     print(f"nodes expanded {result.nodes_expanded}")
     print(f"runtime        {result.runtime_s * 1e3:.2f} ms")
 

@@ -102,19 +102,44 @@ class OccupancyGrid:
         Yields:
             ``(neighbor, step_cost)`` pairs in a fixed, deterministic order.
         """
-        row, col = cell
-        for d_row, d_col in _ORTHOGONAL_STEPS:
-            neighbor = (row + d_row, col + d_col)
-            if self.is_free(neighbor):
-                yield neighbor, 1.0
+        return free_neighbors(self.occupied, cell, connectivity)
 
-        if connectivity is Connectivity.EIGHT:
-            for d_row, d_col in _DIAGONAL_STEPS:
-                neighbor = (row + d_row, col + d_col)
-                if self.is_free(neighbor) and self._diagonal_is_clear(cell, d_row, d_col):
-                    yield neighbor, SQRT2
 
-    def _diagonal_is_clear(self, cell: Cell, d_row: int, d_col: int) -> bool:
-        """Return whether both orthogonal cells flanking a diagonal move are free."""
-        row, col = cell
-        return self.is_free((row + d_row, col)) and self.is_free((row, col + d_col))
+def free_neighbors(
+    occupied: NDArray[np.bool_], cell: Cell, connectivity: Connectivity = Connectivity.EIGHT
+) -> Iterator[tuple[Cell, float]]:
+    """The neighbor rule on a raw boolean array (see :meth:`OccupancyGrid.neighbors`).
+
+    Exists so planners that keep their own *mutable* map, like D* Lite, use
+    exactly the same moves and corner-cutting rule as everything else.
+    """
+    rows, cols = occupied.shape
+
+    def is_free(r: int, c: int) -> bool:
+        return 0 <= r < rows and 0 <= c < cols and not occupied[r, c]
+
+    row, col = cell
+    for d_row, d_col in _ORTHOGONAL_STEPS:
+        if is_free(row + d_row, col + d_col):
+            yield (row + d_row, col + d_col), 1.0
+
+    if connectivity is Connectivity.EIGHT:
+        for d_row, d_col in _DIAGONAL_STEPS:
+            if (
+                is_free(row + d_row, col + d_col)
+                and is_free(row + d_row, col)  # no corner-cutting: both flanking
+                and is_free(row, col + d_col)  # orthogonal cells must be free
+            ):
+                yield (row + d_row, col + d_col), SQRT2
+
+
+def adjacent_cells(
+    shape: tuple[int, int], cell: Cell, connectivity: Connectivity = Connectivity.EIGHT
+) -> Iterator[Cell]:
+    """In-bounds cells one move away from ``cell``, ignoring obstacles."""
+    rows, cols = shape
+    steps = _ORTHOGONAL_STEPS + (_DIAGONAL_STEPS if connectivity is Connectivity.EIGHT else ())
+    for d_row, d_col in steps:
+        r, c = cell[0] + d_row, cell[1] + d_col
+        if 0 <= r < rows and 0 <= c < cols:
+            yield r, c

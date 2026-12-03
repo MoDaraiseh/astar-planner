@@ -11,6 +11,8 @@ its sensors. It includes:
 - **Baselines**: Dijkstra and Greedy Best-First, with the same interface
 - **Obstacle inflation** by robot radius, so a round robot can be planned as a point
 - **Path smoothing**: line-of-sight shortcutting into straight, any-angle segments
+- **Theta\***: any-angle planning, with the line-of-sight shortcut built into the search
+- **D\* Lite**: incremental replanning for a robot that discovers obstacles as it drives
 - **Maps** from ASCII text, PNG images, or seeded random generators (obstacle fields, mazes)
 - **Visualizer**: obstacles, explored cells, open set and path, with a step-by-step animation
 - **Benchmark** comparing every algorithm and heuristic on the same maps
@@ -154,6 +156,70 @@ solid line and the original grid path dashed underneath:
 
 ![Smoothed path](docs/open_field_smoothed.png)
 
+### Theta* (any-angle planning)
+
+Smoothing can only straighten the path A* already chose. Theta* builds the shortcut
+into the search instead. When it relaxes a neighbor, it first tries to connect that
+neighbor straight to the current cell's *parent*, if the parent can see it:
+
+```python
+from gridplan import theta_star
+from gridplan.maps import load_ascii
+
+m = load_ascii("maps/open_field.txt")
+result = theta_star(m.grid, m.start, m.goal)  # same interface as astar
+result.path  # waypoints; consecutive ones have line of sight
+result.cost  # Euclidean length: 56.61 on open_field (grid A*: 59.94)
+```
+
+Theta*'s default heuristic is **Euclidean**. Octile is admissible for grid moves
+but can overestimate a straight line at a shallow angle, so it is not admissible
+here. Theta* paths are usually close to the shortest any-angle path, but that is not
+guaranteed. On random maps it beats A* + smoothing most of the time, but not always.
+On the command line, use `--algo theta`.
+
+![Theta* on the warehouse](docs/warehouse_theta.png)
+
+### D* Lite (replanning in an unknown map)
+
+A real robot often starts with an incomplete map and finds obstacles as it drives.
+D* Lite keeps its search between map updates and repairs only the part that a change
+affects:
+
+```python
+from gridplan import DStarLite, OccupancyGrid
+
+known_map = OccupancyGrid.empty(30, 50)  # what the robot knows so far: nothing
+start, goal = (1, 1), (28, 48)
+planner = DStarLite(known_map, start, goal)
+result = planner.plan()
+planner.move_start(result.path[1])  # the robot took a step
+planner.update_cells({(4, 7): True})  # the sensor saw an obstacle
+result = planner.plan()  # repairs only what changed
+```
+
+`navigate()` simulates the whole loop. The robot assumes unknown cells are free,
+senses obstacles within `sensor_range` cells, and replans when it sees something
+new. It can run with D* Lite or with A* from scratch, so you can compare them:
+
+```powershell
+.venv\Scripts\python scripts/replan_demo.py --map maps/trap.txt
+```
+
+```
+planner  reached   driven replans  expanded      ms
+dstar       True    76.56      27       727      50
+astar       True    76.56      27      2714      46
+
+D* Lite expanded 73% fewer nodes than replanning with A* from scratch.
+```
+
+![D* Lite in the trap](docs/trap_dstar.png)
+
+The robot drives straight at the goal and finds the U only once it is inside. It
+then sees part of the top arm (the light gray part stayed out of sensor range),
+replans, and goes around. Dark cells are obstacles the robot saw.
+
 ### Benchmark
 
 ```powershell
@@ -191,26 +257,42 @@ properties against true shortest-path costs.
 
 These results are 8-connected, each runtime is the median of 3 runs, and they come
 from a Windows laptop with Python 3.14. Node counts are deterministic, but runtimes
-will vary by machine.
+will vary by machine. "vs opt" is the cost divided by the optimal *grid* path, so
+any-angle methods can come in below 1.
 
 ```
 == warehouse (60x90, (1, 1) -> (58, 88))
-config             expanded    cost  vs opt  optimal     ms
-dijkstra               3904  116.47   1.000      yes  89.51
-astar/manhattan *       101  118.23   1.015       NO   3.12
-astar/euclidean        1880  116.47   1.000      yes  48.59
-astar/octile           1283  116.47   1.000      yes  36.18
-astar/chebyshev        2370  116.47   1.000      yes  79.08
-greedy/octile            98  116.47   1.000      yes   2.43
+config               expanded    cost  vs opt  optimal     ms
+dijkstra                 3904  116.47   1.000      yes  45.96
+astar/manhattan *         101  118.23   1.015       NO   1.47
+astar/euclidean          1880  116.47   1.000      yes  28.32
+astar/octile             1283  116.47   1.000      yes  19.56
+astar/chebyshev          2370  116.47   1.000      yes  36.33
+greedy/octile              98  116.47   1.000      yes   1.57
+astar/octile+smooth      1283  108.30   0.930        -  20.23
+theta/euclidean           991  108.25   0.929        -  41.86
 
 == random 40x60, density 0.25, 20 seeds (means over solvable maps)
-config             expanded  cost  vs opt  optimal     ms
-dijkstra               1768     -   1.000    16/16  45.83
-astar/manhattan *       230     -   1.046     1/16   7.16
-astar/euclidean        1010     -   1.000    16/16  29.66
-astar/octile            806     -   1.000    16/16  23.80
-astar/chebyshev        1174     -   1.000    16/16  35.78
-greedy/octile            98     -   1.106     1/16   3.40
+config               expanded  cost  vs opt  optimal     ms
+dijkstra                 1768     -   1.000    16/16  17.38
+astar/manhattan *         230     -   1.046     1/16   2.81
+astar/euclidean          1010     -   1.000    16/16  11.60
+astar/octile              806     -   1.000    16/16   9.75
+astar/chebyshev          1174     -   1.000    16/16  13.89
+greedy/octile              98     -   1.106     1/16   1.31
+astar/octile+smooth       806     -   0.960        -   9.93
+theta/euclidean           856     -   0.955        -  19.97
+
+== replanning in an unknown map (sensor range 3.0 cells)
+map/planner       reached  driven  replans  expanded   ms
+open_field/dstar      yes   63.36       31       766   50
+open_field/astar      yes   62.77       30       814   19
+maze/dstar            yes  188.00      162      2152  202
+maze/astar            yes  188.00      162      5333   88
+trap/dstar            yes   76.56       27       727   59
+trap/astar            yes   76.56       27      2714   41
+warehouse/dstar       yes  116.47       70      2109  147
+warehouse/astar       yes  116.47       72      3291   67
 ```
 
 What the results show:
@@ -222,6 +304,14 @@ What the results show:
   paths about 5% longer. It behaves like Weighted A*: faster, but not optimal.
 - **Greedy** is fastest but about 10% off optimal on random maps. On `trap`, it has
   to fill the whole U before it can escape, so it loses its speed advantage.
+- **Any-angle paths are 4–7% shorter than the best grid path.** Theta* is slightly
+  shorter than A* + smoothing but takes about twice as long, because it checks line
+  of sight every time it relaxes a neighbor.
+- **D\* Lite expands 1.6–3.7× fewer nodes** than A* from scratch when replanning in
+  the maze, trap and warehouse, and about the same on the open field. In pure Python
+  its extra bookkeeping per node makes it **slower in wall-clock time** at these map
+  sizes. Node expansions are the measure that carries over to a compiled
+  implementation, where the bookkeeping is cheap.
 
 ## Design notes
 
@@ -241,7 +331,14 @@ What the results show:
 - **No corner-cutting.** A diagonal move needs both cells beside it to be free, so a
   robot with real width never clips an obstacle's corner.
 - **The grid is immutable** and stores `resolution` and `origin` for the
-  world-coordinate conversion that ROS 2 needs.
+  world-coordinate conversion that ROS 2 needs. D* Lite keeps its own mutable copy
+  of the map, and it shares the neighbor rule (`free_neighbors`) with everything
+  else, so the corner-cutting logic exists in exactly one place.
+- **D\* Lite searches backward from the goal.** The goal never moves, so the search
+  tree stays valid as the robot drives. A key modifier `km` absorbs the robot's
+  movement, so the priority queue never has to be re-sorted. When a cell gets
+  cheaper, its neighbors are updated in O(1). Only cells whose cost depended on a
+  cell that got *more expensive* are recomputed from scratch.
 
 ## Testing
 
@@ -251,13 +348,22 @@ What the results show:
 .venv\Scripts\python -m ruff format --check .
 ```
 
-The suite has about 670 tests and covers:
+The suite has about 1,100 tests and covers:
 
 - **Required cases:** a simple path, no path, start equal to goal, and start or
   goal inside an obstacle.
 - **Optimality property test:** A* cost equals Dijkstra cost on 50 seeded random
   maps, for both connectivities and every admissible heuristic.
 - **Heuristic checks:** admissibility and consistency.
+- **Inflation and smoothing:** each is checked against a slow, brute-force version
+  written directly from its definition.
+- **Theta\*:** finds a path exactly when one exists, every segment has line of
+  sight, and the path is never longer than the optimal grid path on the fixed test
+  maps.
+- **D\* Lite:** after robot moves and random obstacles appearing and disappearing,
+  every repaired plan equals a fresh optimal search on the updated map.
+  This includes a stress test on large, open maps, which caught a floating-point bug
+  in the priority keys (see `DStarLite._key`).
 - **Map I/O round trips.**
 - **Headless visualizer tests.**
 - **End-to-end runs** of the demo and benchmark scripts.
@@ -272,19 +378,19 @@ src/gridplan/
   maps.py         ASCII / PNG I/O, random_grid, random_maze
   inflation.py    inflate (robot radius -> configuration space)
   smoothing.py    smooth_path, line_of_sight, supercover_cells
-  viz.py          plot_result, animate_search
-scripts/          demo.py, benchmark.py, generate_maps.py
+  theta_star.py   theta_star (any-angle A*)
+  dstar_lite.py   DStarLite (incremental replanning), navigate (simulation)
+  viz.py          plot_result, animate_search, plot_navigation
+scripts/          demo.py, replan_demo.py, benchmark.py, generate_maps.py
 maps/             sample maps
 tests/            pytest suite
 ```
 
 ## Roadmap
 
-Obstacle inflation and path smoothing are done (see above). The current design leaves room for these extensions:
+Done: Weighted A\* (the `weight` parameter), obstacle inflation, path smoothing,
+Theta\* and D\* Lite. Still to come:
 
-- Weighted A\* (the `weight` parameter already exists)
-- Theta\* (any-angle paths)
-- D\* Lite (replanning)
 - 3D grids
 - ROS 2 integration: `nav_msgs/OccupancyGrid` in, `nav_msgs/Path` out
 
