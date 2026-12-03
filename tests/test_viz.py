@@ -295,3 +295,53 @@ def test_demo_runs_theta_star():
     )
     assert completed.returncode == 0, completed.stderr
     assert "path cost      56.605" in completed.stdout
+
+
+def test_cost_shading_and_legend():
+    import numpy as np
+
+    from gridplan.inflation import proximity_costs
+
+    costs = proximity_costs(GRID, radius=2.0)
+    costed = GRID.with_costs(costs, weight=2.0)
+    image = render_layers(costed)
+    assert tuple(image[1, 2]) == rgb("obstacle")
+    # Free cells darken from white towards COLORS["cost"] in proportion to their cost
+    # (a cell beside an obstacle is 0.5 cells from its edge: cost exp(-3*0.5/2) = 0.47).
+    darkest = mcolors.to_rgb(COLORS["cost"])[0]
+    expected = 1.0 - (1.0 - darkest) * costs[0, 2]
+    assert tuple(image[0, 2]) == pytest.approx((expected,) * 3)
+    far = np.unravel_index(np.argmin(np.where(GRID.occupied, 2, costs)), costs.shape)
+    assert image[far].mean() > image[0, 2].mean()  # lower cost, lighter
+    result = astar(costed, START, GOAL, record_trace=True)
+    ax = plot_result(costed, result, START, GOAL)
+    labels = [text.get_text() for text in ax.get_legend().get_texts()]
+    assert "high cost" in labels
+
+
+def test_demo_cost_weight_reports_clearance():
+    args = [
+        "--map",
+        "maps/warehouse.png",
+        "--resolution",
+        "0.1",
+        "--start",
+        "5,5",
+        "--goal",
+        "54,84",
+        "--smooth",
+        "--no-show",
+    ]
+    runs = {}
+    for weight in ("0", "3"):
+        completed = subprocess.run(
+            [sys.executable, "scripts/demo.py", *args, "--cost-weight", weight],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert completed.returncode == 0, completed.stderr
+        line = next(x for x in completed.stdout.splitlines() if x.startswith("clearance"))
+        runs[weight] = float(line.split("mean ")[1].split(" ")[0])
+    assert runs["3"] > runs["0"] + 0.1

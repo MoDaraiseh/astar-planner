@@ -12,7 +12,9 @@ Topics:
 
 Parameters: ``algorithm`` (astar | dijkstra | greedy | theta), ``connectivity``
 (4 | 8), ``robot_radius`` (m), ``smooth`` (bool), ``occupied_threshold`` (0..100),
-``unknown_is_occupied`` (bool), ``map_topic``, ``service_name``.
+``unknown_is_occupied`` (bool), ``cost_weight`` (>= 0; 0 = plain distance, > 0 =
+also avoid high-cost cells such as Nav2's inflation gradient), ``map_topic``,
+``service_name``.
 
 With Nav2, point ``map_topic`` at ``/global_costmap/costmap`` and set
 ``occupied_threshold:=99``: Nav2 publishes its costmap with "inscribed" cells
@@ -35,7 +37,7 @@ from typing import Any
 from gridplan.grid import Cell, Connectivity, OccupancyGrid
 from gridplan.inflation import inflate
 from gridplan.ros import grid_from_msg, path_to_msg, world_to_cell
-from gridplan.search import ALGORITHMS, SearchResult, plan
+from gridplan.search import ALGORITHMS, SearchResult, path_cost, plan
 from gridplan.smoothing import smooth_path
 
 
@@ -49,6 +51,7 @@ class PlannerSettings:
     smooth: bool = True
     occupied_threshold: int = 50
     unknown_is_occupied: bool = True
+    cost_weight: float = 0.0
 
     def __post_init__(self) -> None:
         if self.algorithm not in ALGORITHMS:
@@ -57,6 +60,10 @@ class PlannerSettings:
             raise ValueError(f"connectivity must be 4 or 8, got {self.connectivity}")
         if self.robot_radius < 0:
             raise ValueError(f"robot_radius must be non-negative, got {self.robot_radius}")
+        if self.cost_weight < 0:
+            raise ValueError(f"cost_weight must be non-negative, got {self.cost_weight}")
+        if self.cost_weight > 0 and self.algorithm == "theta":
+            raise ValueError("cost_weight > 0 needs a grid planner; Theta* is not cost-aware")
 
 
 @dataclass
@@ -84,6 +91,7 @@ class PlannerCore:
             msg,
             occupied_threshold=self.settings.occupied_threshold,
             unknown_is_occupied=self.settings.unknown_is_occupied,
+            cost_weight=self.settings.cost_weight,
         )
         self.frame_id = msg.header.frame_id or "map"
         if self.settings.robot_radius > 0:
@@ -129,7 +137,7 @@ class PlannerCore:
         if self.settings.smooth and self.settings.algorithm != "theta":
             path = smooth_path(self.planning_grid, path)
         msg = path_to_msg(self.planning_grid, path, frame_id=self.frame_id, stamp=stamp)
-        length = result.cost * self.planning_grid.resolution
+        length = path_cost(path) * self.planning_grid.resolution
         log = (
             f"{self.settings.algorithm}: {len(path)} poses, ~{length:.2f} m, "
             f"{result.nodes_expanded} expanded in {result.runtime_s * 1e3:.1f} ms"

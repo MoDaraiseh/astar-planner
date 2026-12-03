@@ -21,6 +21,8 @@ continuous clearance.
 
 from __future__ import annotations
 
+import itertools
+import math
 from collections.abc import Sequence
 
 from gridplan.grid import Cell, OccupancyGrid
@@ -89,7 +91,13 @@ def smooth_path(grid: OccupancyGrid, path: Sequence[Cell]) -> list[Cell]:
 
     The result is a subsequence of ``path`` with the same endpoints, and its
     length (:func:`gridplan.search.path_cost`) is never longer than the
-    original's, by the triangle inequality. It is not necessarily the shortest
+    original's, by the triangle inequality.
+
+    On a cost-aware grid (:meth:`OccupancyGrid.with_costs`), a shortcut is only
+    taken if it costs no more than the stretch it replaces, measured with
+    :func:`segment_cost` on both sides. So :func:`weighted_path_cost` never goes
+    up, and smoothing does not pull a path back towards the obstacles the costs
+    were steering it away from. It is not necessarily the shortest
     any-angle path; Theta* searches for that directly.
 
     Args:
@@ -100,14 +108,67 @@ def smooth_path(grid: OccupancyGrid, path: Sequence[Cell]) -> list[Cell]:
     Returns:
         Waypoints from start to goal; ``[]`` for an empty path.
     """
+    if len(grid.shape) != 2:
+        raise ValueError("smooth_path supports 2D grids only")
     if len(path) <= 2:
         return list(path)
+    # Cost of the original path up to each index, for the cost-aware acceptance test.
+    prefix = [0.0, *itertools.accumulate(segment_cost(grid, a, b) for a, b in _pairs(path))]
     waypoints = [path[0]]
     anchor = 0
     while anchor < len(path) - 1:
         reach = anchor + 1  # the next cell is always visible: it is a legal grid move
-        while reach + 1 < len(path) and line_of_sight(grid, path[anchor], path[reach + 1]):
+        while reach + 1 < len(path) and _shortcut_ok(grid, path, prefix, anchor, reach + 1):
             reach += 1
         waypoints.append(path[reach])
         anchor = reach
     return waypoints
+
+
+def _shortcut_ok(
+    grid: OccupancyGrid, path: Sequence[Cell], prefix: list[float], i: int, j: int
+) -> bool:
+    """Whether path[i] -> path[j] may replace the stretch between them."""
+    if not line_of_sight(grid, path[i], path[j]):
+        return False
+    if not grid.is_cost_aware:
+        return True  # shorter by the triangle inequality
+    return segment_cost(grid, path[i], path[j]) <= prefix[j] - prefix[i] + 1e-9
+
+
+def segment_cost(grid: OccupancyGrid, a: Cell, b: Cell) -> float:
+    """Cost of driving the straight segment ``a -> b``.
+
+    On a plain grid this is its length. On a cost-aware grid it is
+    ``length * (1 + cost_weight * mean cost of the cells it crosses)``, where
+    "crosses" excludes the start cell, the same convention as grid moves
+    (which pay for the cell they enter). For an orthogonal step this equals
+    the grid move's cost; for longer segments it is an approximation of the
+    integral of the cost along the line.
+    """
+    length = math.dist(a, b)
+    if not grid.is_cost_aware or a == b:
+        return length
+    assert grid.costs is not None
+    crossed = supercover_cells(a, b)[1:]
+    mean = sum(float(grid.costs[cell]) for cell in crossed) / len(crossed)
+    return length * (1.0 + grid.cost_weight * mean)
+
+
+def weighted_path_cost(grid: OccupancyGrid, path: Sequence[Cell]) -> float:
+    """Sum of :func:`segment_cost` along ``path``; the plain length on a plain grid."""
+    return sum(segment_cost(grid, a, b) for a, b in _pairs(path))
+
+
+def path_cells(path: Sequence[Cell]) -> list[Cell]:
+    """Every cell a path passes through, including along straight segments, in order."""
+    if not path:
+        return []
+    cells = [path[0]]
+    for a, b in _pairs(path):
+        cells.extend(supercover_cells(a, b)[1:])
+    return cells
+
+
+def _pairs(path: Sequence[Cell]):
+    return itertools.pairwise(path)

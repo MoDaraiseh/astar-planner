@@ -87,6 +87,8 @@ class DStarLite:
         """
         if len(grid.shape) != 2:
             raise ValueError("D* Lite supports 2D grids only")
+        if getattr(grid, "is_cost_aware", False):
+            raise ValueError("D* Lite does not support cost-aware grids yet")
         for name, cell in (("start", start), ("goal", goal)):
             if not grid.in_bounds(cell):
                 raise ValueError(f"{name} {cell} is outside the grid of shape {grid.shape}")

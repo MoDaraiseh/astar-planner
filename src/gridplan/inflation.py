@@ -42,7 +42,7 @@ def inflate(
             robot also keeps its distance from the map edge.
 
     Returns:
-        The inflated grid, with the same ``resolution`` and ``origin``.
+        The inflated grid, with the same ``resolution``, ``origin`` and costs.
 
     Raises:
         ValueError: If ``robot_radius`` is negative.
@@ -51,7 +51,7 @@ def inflate(
         raise ValueError(f"robot_radius must be non-negative, got {robot_radius}")
     footprint = inflation_footprint(robot_radius / grid.resolution)
     occupied = _dilate(grid.occupied, footprint, pad_value=border_is_obstacle)
-    return OccupancyGrid(occupied, resolution=grid.resolution, origin=grid.origin)
+    return grid.with_occupied(occupied)  # keeps resolution, origin and costs
 
 
 def inflation_footprint(radius_cells: float) -> NDArray[np.bool_]:
@@ -71,6 +71,55 @@ def inflation_footprint(radius_cells: float) -> NDArray[np.bool_]:
     footprint = np.hypot(gap_row, gap_col) < radius_cells
     footprint[half, half] = True  # an obstacle always blocks its own cell
     return footprint
+
+
+def obstacle_distance(grid: OccupancyGrid, max_distance: float) -> NDArray[np.floating]:
+    """Distance in metres from each cell centre to the nearest obstacle cell's edge.
+
+    Uses the same geometry as :func:`inflate` (obstacles are whole squares).
+    Obstacle cells get 0; cells farther than ``max_distance`` get ``inf``.
+    Cost is O(cells x offsets within max_distance), like inflation.
+    """
+    if max_distance < 0:
+        raise ValueError(f"max_distance must be non-negative, got {max_distance}")
+    radius_cells = max_distance / grid.resolution
+    half = math.ceil(radius_cells + 0.5)
+    rows, cols = grid.shape
+    padded = np.pad(grid.occupied, half, constant_values=False)
+    distance = np.full(grid.shape, np.inf)
+    for d_row in range(-half, half + 1):
+        for d_col in range(-half, half + 1):
+            gap = math.hypot(max(abs(d_row) - 0.5, 0.0), max(abs(d_col) - 0.5, 0.0))
+            if gap > radius_cells:
+                continue
+            shifted = padded[half + d_row : half + d_row + rows, half + d_col : half + d_col + cols]
+            np.minimum(distance, np.where(shifted, gap, np.inf), out=distance)
+    distance[grid.occupied] = 0.0
+    return distance * grid.resolution
+
+
+def proximity_costs(
+    grid: OccupancyGrid, radius: float, *, decay: float = 3.0
+) -> NDArray[np.floating]:
+    """Per-cell costs in ``[0, 1]`` that grow near obstacles, for :meth:`OccupancyGrid.with_costs`.
+
+    Like Nav2's inflation layer: a cell touching an obstacle gets 1, the cost
+    falls off as ``exp(-decay * distance / radius)``, and cells farther than
+    ``radius`` metres from any obstacle get 0.
+
+    Args:
+        grid: The map.
+        radius: How far (metres) obstacles cast a cost.
+        decay: How quickly the cost falls off within that radius.
+    """
+    if radius <= 0:
+        raise ValueError(f"radius must be positive, got {radius}")
+    if decay < 0:
+        raise ValueError(f"decay must be non-negative, got {decay}")
+    distance = obstacle_distance(grid, radius)
+    costs = np.exp(-decay * distance / radius)  # exp(-inf) = 0 beyond the radius
+    costs[distance > radius] = 0.0
+    return costs
 
 
 def _dilate(

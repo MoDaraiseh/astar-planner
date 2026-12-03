@@ -13,6 +13,9 @@ A* + smoothing, Theta*) is run on the same start/goal. Reported per configuratio
 Random maps are aggregated over --random-count seeds (means; "optimal" counts
 how many seeds reached the optimal cost).
 
+A cost-aware section plans on the warehouse (0.1 m cells) with increasing
+weight on proximity costs, showing the clearance-versus-length trade-off.
+
 A final section compares replanning in an unknown map: a robot with a short
 sensor range drives to the goal using D* Lite or A* from scratch.
 
@@ -34,9 +37,10 @@ from pathlib import Path
 from gridplan.dstar_lite import navigate
 from gridplan.grid import Cell, Connectivity, OccupancyGrid
 from gridplan.heuristics import HEURISTICS, default_heuristic, is_admissible
+from gridplan.inflation import obstacle_distance, proximity_costs
 from gridplan.maps import corner_endpoints, load_ascii, load_png, random_grid
 from gridplan.search import SearchResult, path_cost, plan
-from gridplan.smoothing import smooth_path
+from gridplan.smoothing import path_cells, smooth_path
 
 MAPS_DIR = Path(__file__).resolve().parents[1] / "maps"
 EPS = 1e-9
@@ -204,6 +208,33 @@ def benchmark_random(problems, configs, connectivity, repeats) -> list[list[str]
     return rows
 
 
+def benchmark_costs(weights: Sequence[float], cost_radius: float = 0.6) -> list[list[str]]:
+    """Rows for A* (+ cost-aware smoothing) on the warehouse at several cost weights."""
+    grid = load_png(MAPS_DIR / "warehouse.png", resolution=0.1)
+    start, goal = (5, 5), (54, 84)
+    costs = proximity_costs(grid, cost_radius)
+    distance = obstacle_distance(grid, 2.0)
+    rows = []
+    for weight in weights:
+        costed = grid.with_costs(costs, weight)
+        t0 = time.perf_counter()
+        result = plan("astar", costed, start, goal)
+        path = smooth_path(costed, result.path)
+        ms = (time.perf_counter() - t0) * 1e3
+        clearance = [min(float(distance[c]), 2.0) for c in path_cells(path)]
+        rows.append(
+            [
+                f"weight {weight:g}",
+                str(result.nodes_expanded),
+                f"{path_cost(path) * grid.resolution:.2f}",
+                f"{min(clearance):.2f}",
+                f"{statistics.mean(clearance):.2f}",
+                f"{ms:.0f}",
+            ]
+        )
+    return rows
+
+
 def benchmark_replanning(problems, connectivity, sensor_range) -> list[list[str]]:
     """Rows comparing D* Lite with A*-from-scratch while exploring an unknown map."""
     rows = []
@@ -293,6 +324,10 @@ def main(argv: list[str] | None = None) -> int:
         f"{args.random_count} seeds (means over solvable maps)"
     )
     print(format_table(headers, benchmark_random(problems, configs, connectivity, args.repeats)))
+    print("\n== cost-aware planning: warehouse, 0.1 m cells, costs within 0.6 m of obstacles")
+    print("   (A* + cost-aware smoothing; length and clearance in metres)")
+    headers = ["config", "expanded", "length", "min clr", "mean clr", "ms"]
+    print(format_table(headers, benchmark_costs([0, 1, 3, 10])))
     if not args.skip_replanning:
         print(f"\n== replanning in an unknown map (sensor range {args.sensor_range} cells)")
         headers = ["map/planner", "reached", "driven", "replans", "expanded", "ms"]

@@ -113,11 +113,21 @@ class OccupancyGrid:
         resolution: Edge length of one cell in metres (used by inflation and ROS).
         origin: World ``(x, y)`` in metres of the outer corner of cell ``(0, 0)``,
             as in ROS (see :mod:`gridplan.ros`). Row index runs along y, column along x.
+        costs: Optional per-cell traversal cost in ``[0, 1]`` (0 = no penalty), e.g.
+            closeness to obstacles. Use :meth:`with_costs` to attach it.
+        cost_weight: How strongly ``costs`` count. Entering cell ``n`` costs
+            ``step_length * (1 + cost_weight * costs[n])``; 0 means plain distance.
+
+    Because every move still costs at least its length, all admissible
+    heuristics stay admissible (and consistent) on a cost grid, so A* remains
+    optimal; it just optimizes the weighted cost instead of pure distance.
     """
 
     occupied: NDArray[np.bool_]
     resolution: float = 1.0
     origin: tuple[float, float] = (0.0, 0.0)
+    costs: NDArray[np.floating] | None = None
+    cost_weight: float = 0.0
 
     def __post_init__(self) -> None:
         array = np.array(self.occupied, dtype=bool)  # always copies
@@ -127,6 +137,38 @@ class OccupancyGrid:
             raise ValueError(f"resolution must be positive, got {self.resolution}")
         array.flags.writeable = False
         object.__setattr__(self, "occupied", array)
+        if self.cost_weight < 0 or not math.isfinite(self.cost_weight):
+            raise ValueError(f"cost_weight must be finite and >= 0, got {self.cost_weight}")
+        if self.costs is not None:
+            costs = np.array(self.costs, dtype=float)
+            if costs.shape != array.shape:
+                raise ValueError(f"costs shape {costs.shape} != grid shape {array.shape}")
+            if not np.all(np.isfinite(costs)) or costs.min() < 0 or costs.max() > 1:
+                raise ValueError("costs must be finite and within [0, 1]")
+            costs.flags.writeable = False
+            object.__setattr__(self, "costs", costs)
+
+    @property
+    def is_cost_aware(self) -> bool:
+        """Whether moves cost more than their length somewhere on this grid."""
+        return self.costs is not None and self.cost_weight > 0
+
+    def with_costs(self, costs: ArrayLike, weight: float = 1.0) -> OccupancyGrid:
+        """Return a copy of this grid with traversal costs attached.
+
+        Args:
+            costs: Per-cell cost in ``[0, 1]``, same shape as the grid.
+            weight: How strongly the costs count (see the class docstring).
+        """
+        return OccupancyGrid(
+            self.occupied, self.resolution, self.origin, costs=costs, cost_weight=weight
+        )
+
+    def with_occupied(self, occupied: ArrayLike) -> OccupancyGrid:
+        """Return a copy with a different obstacle array but the same metadata and costs."""
+        return OccupancyGrid(
+            occupied, self.resolution, self.origin, costs=self.costs, cost_weight=self.cost_weight
+        )
 
     @classmethod
     def empty(cls, rows: int, cols: int) -> OccupancyGrid:
@@ -171,7 +213,15 @@ class OccupancyGrid:
             ``(neighbor, step_cost)`` pairs in a fixed, deterministic order.
         """
         check_connectivity(connectivity, 2)
-        return free_neighbors(self.occupied, cell, connectivity)
+        moves = free_neighbors(self.occupied, cell, connectivity)
+        if not self.is_cost_aware:
+            return moves
+        return self._weighted(moves)
+
+    def _weighted(self, moves: Iterator[tuple[Cell, float]]) -> Iterator[tuple[Cell, float]]:
+        assert self.costs is not None
+        for neighbor, step in moves:
+            yield neighbor, step * (1.0 + self.cost_weight * float(self.costs[neighbor]))
 
 
 def free_neighbors(

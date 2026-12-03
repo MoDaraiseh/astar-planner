@@ -33,7 +33,11 @@ UNKNOWN = -1
 
 
 def grid_from_msg(
-    msg: Any, *, occupied_threshold: int = 50, unknown_is_occupied: bool = True
+    msg: Any,
+    *,
+    occupied_threshold: int = 50,
+    unknown_is_occupied: bool = True,
+    cost_weight: float = 0.0,
 ) -> OccupancyGrid:
     """Convert a ``nav_msgs/OccupancyGrid`` message to an :class:`OccupancyGrid`.
 
@@ -42,6 +46,10 @@ def grid_from_msg(
         occupied_threshold: Cells with probability ``>=`` this (0..100) are obstacles.
         unknown_is_occupied: Whether unknown cells (-1) count as obstacles. True
             is the safe default: never plan through space nobody has seen.
+        cost_weight: If > 0, cells below the threshold keep their value as a
+            traversal cost (``value / 100``; unknown counts as 1), weighted by this
+            (see :meth:`OccupancyGrid.with_costs`). On a Nav2 costmap this uses the
+            inflation gradient, so paths keep away from obstacles where they can.
 
     Raises:
         ValueError: On inconsistent sizes, a non-positive resolution, or a
@@ -59,7 +67,11 @@ def grid_from_msg(
     if unknown_is_occupied:
         occupied |= values == UNKNOWN
     origin = (float(info.origin.position.x), float(info.origin.position.y))
-    return OccupancyGrid(occupied, resolution=float(info.resolution), origin=origin)
+    grid = OccupancyGrid(occupied, resolution=float(info.resolution), origin=origin)
+    if cost_weight > 0:
+        costs = np.where(values == UNKNOWN, 100, np.clip(values, 0, 100)) / 100.0
+        grid = grid.with_costs(costs, cost_weight)
+    return grid
 
 
 def world_to_cell(grid: OccupancyGrid, x: float, y: float) -> Cell:

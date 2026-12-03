@@ -10,6 +10,7 @@ its sensors. It includes:
 - **Pluggable heuristics**: Manhattan, Euclidean, Octile, Chebyshev and zero
 - **Baselines**: Dijkstra and Greedy Best-First, with the same interface
 - **Obstacle inflation** by robot radius, so a round robot can be planned as a point
+- **Cost-aware search**: paths that keep their distance from obstacles, using proximity costs or a Nav2 costmap's gradient
 - **Path smoothing**: line-of-sight shortcutting into straight, any-angle segments
 - **Theta\***: any-angle planning, with the line-of-sight shortcut built into the search
 - **D\* Lite**: incremental replanning for a robot that discovers obstacles as it drives
@@ -123,6 +124,46 @@ On the command line, add `--resolution` and `--robot-radius`:
 The gray inflation zone closes the 0.4 m gaps between shelf units, so a robot with
 a 0.25 m radius has to go around the outer aisle. Its path costs 133.7 instead of
 116.5 for a point robot.
+
+### Cost-aware planning
+
+Inflation is a hard limit: the robot either fits through a gap or it doesn't. Often
+you also want a *soft* preference, such as "stay away from walls when there is
+room". A grid can carry a per-cell cost in [0, 1], and entering a cell then costs
+`step length × (1 + weight × cost)`:
+
+```python
+from gridplan import astar, path_cost, smooth_path
+from gridplan.inflation import proximity_costs
+from gridplan.maps import load_png
+
+grid = load_png("maps/warehouse.png", resolution=0.1)
+costs = proximity_costs(grid, radius=0.6)  # 1 next to obstacles, decaying to 0 at 0.6 m
+safe = grid.with_costs(costs, weight=3.0)
+result = astar(safe, (5, 5), (54, 84))  # result.cost includes the penalty
+path = smooth_path(safe, result.path)  # cost-aware: won't cut back towards the walls
+print(path_cost(path) * 0.1, "m")  # 12.88 m (9.97 m without costs)
+```
+
+Every move still costs at least its length, so all the admissible heuristics stay
+admissible, and A* still finds the optimal path for the *weighted* cost. The
+heuristic only estimates distance, though, so it underestimates more than before
+and A* expands about 3× more nodes. Smoothing accepts a shortcut only if it costs
+no more than the stretch of path it replaces, so smoothing never increases the
+weighted cost.
+
+```powershell
+.venv\Scripts\python scripts/demo.py --map maps/warehouse.png --resolution 0.1 --cost-weight 3 --smooth
+```
+
+![Cost-aware path](docs/warehouse_costs.png)
+
+The gray halos show the costs. The path takes the outer aisle and the middle of
+each corridor. With ROS 2 or Nav2, set `cost_weight` on the gridplan node: it then
+uses the costmap's values below `occupied_threshold` as costs (`value / 100`).
+That is Nav2's inflation gradient, so you get the same behavior without computing
+`proximity_costs` yourself. Theta\* and D\* Lite do not support costs yet and
+raise an error if given a cost-aware grid.
 
 ### Path smoothing
 
@@ -442,6 +483,18 @@ What the results show:
   paths about 5% longer. It behaves like Weighted A*: faster, but not optimal.
 - **Greedy** is fastest but about 10% off optimal on random maps. On `trap`, it has
   to fill the whole U before it can escape, so it loses its speed advantage.
+- **Cost-aware planning trades length for clearance.** On the warehouse, weight 3
+  more than doubles the mean clearance (0.14 → 0.34 m) for a 29% longer path.
+  Weight 10 adds almost nothing on top, because the path is already in the middle
+  of the aisles:
+
+  ```
+  config     expanded  length  min clr  mean clr   ms
+  weight 0       1240    9.97     0.05      0.14   33
+  weight 1       3685   10.28     0.05      0.18  101
+  weight 3       3572   12.88     0.21      0.34   96
+  weight 10      3498   12.93     0.25      0.35  194
+  ```
 - **Any-angle paths are 4–7% shorter than the best grid path.** Theta* is slightly
   shorter than A* + smoothing but takes about twice as long, because it checks line
   of sight every time it relaxes a neighbor.
@@ -486,7 +539,7 @@ What the results show:
 .venv\Scripts\python -m ruff format --check .
 ```
 
-The suite has about 1,300 tests and covers:
+The suite has about 1,500 tests and covers:
 
 - **Required cases:** a simple path, no path, start equal to goal, and start or
   goal inside an obstacle.
@@ -502,6 +555,9 @@ The suite has about 1,300 tests and covers:
   every repaired plan equals a fresh optimal search on the updated map.
   This includes a stress test on large, open maps, which caught a floating-point bug
   in the priority keys (see `DStarLite._key`).
+- **Costs:** A* still equals Dijkstra and an independent search on random cost
+  grids, the heuristics stay admissible and consistent, costs pull paths to the
+  middle of a corridor, and cost-aware smoothing never raises the weighted cost.
 - **3D:** A* equals Dijkstra on random voxel grids for 6, 18 and 26-connectivity;
   the 3D heuristics are checked for admissibility and consistency; and a stack of
   identical layers must give exactly the 2D optimal cost.
@@ -538,10 +594,11 @@ tests/            pytest suite
 ## Roadmap
 
 Done: Weighted A\* (the `weight` parameter), obstacle inflation, path smoothing,
-Theta\*, D\* Lite, 3D voxel grids, the ROS 2 adapter and the Nav2 plugin. Possible next steps:
+Theta\*, D\* Lite, 3D voxel grids, the ROS 2 adapter, the Nav2 plugin and cost-aware search.
+Possible next steps:
 
 - Extend Theta\*, D\* Lite, inflation and smoothing to 3D
-- A cost-aware search that uses the full 0–100 map values instead of a threshold
+- Cost-aware Theta\* and D\* Lite
 
 ## License
 

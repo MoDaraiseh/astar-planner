@@ -73,6 +73,11 @@ def theta_star(
     """
     if len(grid.shape) != 2:
         raise ValueError("Theta* supports 2D grids only (its line-of-sight check is 2D)")
+    if getattr(grid, "is_cost_aware", False):
+        raise ValueError(
+            "Theta* does not support cost-aware grids yet: its straight segments are "
+            "costed by length only. Use A* (+ smooth_path, which is cost-aware)."
+        )
     connectivity = resolve_connectivity(grid, connectivity)
     t_start = time.perf_counter()
     _check_in_bounds(grid, start, "start")
