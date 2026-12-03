@@ -1,4 +1,4 @@
-"""2D occupancy grid and neighbor generation.
+"""2D occupancy grid, neighbor generation, and the interface every grid shares.
 
 Cells are ``(row, col)`` tuples that index straight into the numpy array, so
 ``grid.occupied[cell]`` works as-is. World coordinates (metres) come later via
@@ -11,12 +11,16 @@ import math
 from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
+from typing import Protocol
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 Cell = tuple[int, int]
-"""A grid cell as ``(row, col)``."""
+"""A 2D grid cell as ``(row, col)``."""
+
+Node = tuple[int, ...]
+"""A cell of any dimension; what the generic search engine works with."""
 
 SQRT2 = math.sqrt(2.0)
 """Cost of one diagonal step on a unit grid."""
@@ -26,14 +30,77 @@ _DIAGONAL_STEPS: tuple[Cell, ...] = ((-1, -1), (-1, 1), (1, -1), (1, 1))
 
 
 class Connectivity(Enum):
-    """Which moves are allowed from a cell.
+    """Which moves are allowed from a cell. A move along k axes costs sqrt(k).
 
-    ``FOUR``: up/down/left/right, each costing 1.
-    ``EIGHT``: additionally the four diagonals, each costing sqrt(2).
+    2D grids:
+
+    * ``FOUR``: up/down/left/right (cost 1).
+    * ``EIGHT``: plus the four diagonals (cost sqrt(2)).
+
+    3D grids (see :class:`gridplan.grid3d.VoxelGrid`):
+
+    * ``SIX``: the six face neighbours (cost 1).
+    * ``EIGHTEEN``: plus the twelve edge diagonals (cost sqrt(2)).
+    * ``TWENTY_SIX``: plus the eight corner diagonals (cost sqrt(3)).
     """
 
     FOUR = 4
     EIGHT = 8
+    SIX = 6
+    EIGHTEEN = 18
+    TWENTY_SIX = 26
+
+    @property
+    def dims(self) -> int:
+        """Number of grid dimensions this connectivity is for (2 or 3)."""
+        return 2 if self in (Connectivity.FOUR, Connectivity.EIGHT) else 3
+
+    @property
+    def max_axes(self) -> int:
+        """The most axes a single move may change at once."""
+        return {4: 1, 8: 2, 6: 1, 18: 2, 26: 3}[self.value]
+
+
+class SearchSpace(Protocol):
+    """What the search engine needs from a grid.
+
+    :class:`OccupancyGrid` and :class:`gridplan.grid3d.VoxelGrid` both provide it.
+    """
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        """Grid size along each axis."""
+        ...
+
+    def in_bounds(self, cell: Node) -> bool:
+        """Whether ``cell`` lies inside the grid."""
+        ...
+
+    def is_free(self, cell: Node) -> bool:
+        """Whether ``cell`` is inside the grid and not an obstacle."""
+        ...
+
+    def neighbors(self, cell: Node, connectivity: Connectivity) -> Iterator[tuple[Node, float]]:
+        """Free cells one legal move away, with the move's cost."""
+        ...
+
+
+def check_connectivity(connectivity: Connectivity, dims: int) -> None:
+    """Raise ``ValueError`` if ``connectivity`` is not meant for a ``dims``-D grid."""
+    if connectivity.dims != dims:
+        valid = [c.name for c in Connectivity if c.dims == dims]
+        raise ValueError(
+            f"{connectivity.name} is for {connectivity.dims}D grids; use one of {valid}"
+        )
+
+
+def resolve_connectivity(grid: SearchSpace, connectivity: Connectivity | None) -> Connectivity:
+    """Validate ``connectivity`` for ``grid``, or pick the default: EIGHT (2D) / TWENTY_SIX (3D)."""
+    dims = len(grid.shape)
+    if connectivity is None:
+        return Connectivity.EIGHT if dims == 2 else Connectivity.TWENTY_SIX
+    check_connectivity(connectivity, dims)
+    return connectivity
 
 
 @dataclass(frozen=True, eq=False)
@@ -43,8 +110,9 @@ class OccupancyGrid:
     Attributes:
         occupied: Boolean array of shape ``(rows, cols)``; ``True`` marks an obstacle.
             Stored as a read-only copy, so the grid cannot change under a planner.
-        resolution: Edge length of one cell in metres (unused by the planners yet).
-        origin: World ``(x, y)`` of cell ``(0, 0)`` in metres (unused yet).
+        resolution: Edge length of one cell in metres (used by inflation and ROS).
+        origin: World ``(x, y)`` in metres of the outer corner of cell ``(0, 0)``,
+            as in ROS (see :mod:`gridplan.ros`). Row index runs along y, column along x.
     """
 
     occupied: NDArray[np.bool_]
@@ -102,6 +170,7 @@ class OccupancyGrid:
         Yields:
             ``(neighbor, step_cost)`` pairs in a fixed, deterministic order.
         """
+        check_connectivity(connectivity, 2)
         return free_neighbors(self.occupied, cell, connectivity)
 
 

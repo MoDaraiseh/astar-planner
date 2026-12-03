@@ -21,6 +21,9 @@ dev = [
     "ruff>=0.6",
 ]
 
+[project.scripts]
+gridplan-ros-planner = "gridplan.ros_node:main"  # needs a sourced ROS 2 environment
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

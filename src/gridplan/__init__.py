@@ -2,6 +2,7 @@
 
 from gridplan.dstar_lite import DStarLite, NavigationResult, navigate
 from gridplan.grid import Cell, Connectivity, OccupancyGrid
+from gridplan.grid3d import VoxelGrid, random_voxel_grid
 from gridplan.heuristics import HEURISTICS, default_heuristic, is_admissible
 from gridplan.inflation import inflate
 from gridplan.search import (
@@ -31,6 +32,7 @@ __all__ = [
     "SearchResult",
     "SearchStatus",
     "SearchTrace",
+    "VoxelGrid",
     "__version__",
     "astar",
     "best_first_search",
@@ -41,6 +43,7 @@ __all__ = [
     "is_admissible",
     "line_of_sight",
     "path_cost",
+    "random_voxel_grid",
     "navigate",
     "smooth_path",
     "theta_star",

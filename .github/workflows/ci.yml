@@ -47,3 +47,35 @@ jobs:
           cache: pip
       - run: python -m pip install -e ".[dev]"
       - run: python -m pytest
+
+  ros2:
+    name: ROS 2 Jazzy (real messages + node end-to-end)
+    runs-on: ubuntu-latest
+    container: ros:jazzy
+    env:
+      MPLBACKEND: Agg
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install message packages and gridplan
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3-pip python3-venv \
+            ros-jazzy-nav-msgs ros-jazzy-geometry-msgs
+          # The venv sees ROS's system packages (rclpy, message types).
+          python3 -m venv --system-site-packages /opt/venv
+          /opt/venv/bin/python -m pip install -e ".[dev]"
+      - name: ROS tests (none may be skipped)
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          /opt/venv/bin/python -c "import rclpy, nav_msgs.msg; print('ROS 2 found')"
+          /opt/venv/bin/python -m pytest tests/test_ros.py -v -rs
+          # Fail if the end-to-end test was skipped, i.e. ROS was not really used.
+          /opt/venv/bin/python -m pytest tests/test_ros.py -q -rs | tee out.txt
+          ! grep -q "SKIPPED" out.txt
+      - name: Console script is installed
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          test -x /opt/venv/bin/gridplan-ros-planner

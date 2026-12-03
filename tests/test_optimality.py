@@ -23,7 +23,7 @@ def far_apart_free_cells(grid: OccupancyGrid):
 
 
 def cases():
-    for connectivity in Connectivity:
+    for connectivity in (Connectivity.FOUR, Connectivity.EIGHT):
         for name in sorted(ADMISSIBLE[connectivity]):
             yield pytest.param(name, connectivity, id=f"{name}-{connectivity.name}")
 

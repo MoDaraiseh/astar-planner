@@ -6,13 +6,15 @@
 A* path planning on 2D occupancy grids, the kind a mobile robot or rover builds from
 its sensors. It includes:
 
-- **A\*** with 4- or 8-connectivity (diagonals cost √2, no corner-cutting past obstacles)
+- **A\*** with 4- or 8-connectivity in 2D (diagonals cost √2, no corner-cutting past obstacles)
 - **Pluggable heuristics**: Manhattan, Euclidean, Octile, Chebyshev and zero
 - **Baselines**: Dijkstra and Greedy Best-First, with the same interface
 - **Obstacle inflation** by robot radius, so a round robot can be planned as a point
 - **Path smoothing**: line-of-sight shortcutting into straight, any-angle segments
 - **Theta\***: any-angle planning, with the line-of-sight shortcut built into the search
 - **D\* Lite**: incremental replanning for a robot that discovers obstacles as it drives
+- **3D voxel grids** with 6-, 18- or 26-connectivity for A*, Dijkstra and Greedy
+- **ROS 2 adapter**: `nav_msgs/OccupancyGrid` in, `nav_msgs/Path` out, plus a ready-made planner node
 - **Maps** from ASCII text, PNG images, or seeded random generators (obstacle fields, mazes)
 - **Visualizer**: obstacles, explored cells, open set and path, with a step-by-step animation
 - **Benchmark** comparing every algorithm and heuristic on the same maps
@@ -220,6 +222,91 @@ The robot drives straight at the goal and finds the U only once it is inside. It
 then sees part of the top arm (the light gray part stayed out of sensor range),
 replans, and goes around. Dark cells are obstacles the robot saw.
 
+### 3D voxel grids
+
+`VoxelGrid` holds a 3D occupancy array indexed `(layer, row, col)`, where layer 0
+is the bottom. A*, Dijkstra and Greedy work on it unchanged, because the search
+engine only needs `neighbors`, `in_bounds` and `is_free`:
+
+```python
+from gridplan import VoxelGrid, astar, random_voxel_grid
+
+start, goal = (0, 0, 0), (7, 19, 19)
+grid = random_voxel_grid((8, 20, 20), density=0.12, seed=0, keep_free=[start, goal])
+result = astar(grid, start, goal)  # defaults to 26-connectivity on a 3D grid
+print(result.cost, result.nodes_expanded)  # 30.95, 257 (Dijkstra: 2818)
+```
+
+A move along k axes costs √k. The connectivity can be:
+
+- `SIX`: the six faces
+- `EIGHTEEN`: faces plus edge diagonals
+- `TWENTY_SIX`: faces plus edge and corner diagonals
+
+The no-corner-cutting rule generalizes to 3D: a move along several axes is allowed
+only if every partial step is free too. Octile generalizes as well, to
+`d1 + (√2−1)·d2 + (√3−√2)·d3` with the offsets sorted `d1 ≥ d2 ≥ d3`. That is
+exact on an empty 26-connected grid and admissible for 6 and 18.
+
+```powershell
+.venv\Scripts\python scripts/demo3d.py --shape 8x20x20 --density 0.12 --conn 26
+```
+
+![3D A*](docs/voxels_astar.png)
+
+Theta\*, D\* Lite, inflation and smoothing are 2D only for now. They raise a clear
+error if you give them a `VoxelGrid`.
+
+### ROS 2
+
+`gridplan.ros` converts between ROS messages and gridplan, and `gridplan.ros_node`
+is a global-planner node built on it:
+
+| Topic | Type | Direction |
+|---|---|---|
+| `/map` | `nav_msgs/OccupancyGrid` (transient local, like map_server) | in |
+| `/initialpose` | `geometry_msgs/PoseWithCovarianceStamped` (RViz "2D Pose Estimate") | in |
+| `/goal_pose` | `geometry_msgs/PoseStamped` (RViz "2D Goal Pose") | in |
+| `/plan` | `nav_msgs/Path` | out |
+
+The node takes these parameters:
+
+- `algorithm`: `astar`, `dijkstra`, `greedy` or `theta`
+- `connectivity`: 4 or 8
+- `robot_radius` (m): obstacles are inflated by this much
+- `smooth`: whether to smooth the path
+- `occupied_threshold`: occupancy value (0–100) at or above which a cell is an obstacle
+- `unknown_is_occupied`: whether unknown cells count as obstacles (default true, so the robot never plans through space nobody has seen)
+
+ROS 2 is installed with your ROS distribution, not with pip. Install gridplan into
+a Python environment that can see ROS's packages, then run the node:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+python3 -m venv --system-site-packages .venv && .venv/bin/pip install -e .
+.venv/bin/gridplan-ros-planner --ros-args -p robot_radius:=0.2 -p algorithm:=theta
+```
+
+The conversion functions also work without ROS, on any object shaped like the
+message:
+
+```python
+from gridplan import astar
+from gridplan.ros import grid_from_msg, path_to_msg, world_to_cell
+
+# In your own node: map_msg is a received nav_msgs/OccupancyGrid,
+# (x, y) and (goal_x, goal_y) are positions in metres in the map frame.
+grid = grid_from_msg(map_msg)  # unknown (-1) counts as occupied by default
+start = world_to_cell(grid, x, y)  # metres -> (row, col)
+result = astar(grid, start, world_to_cell(grid, goal_x, goal_y))
+path_msg = path_to_msg(grid, result.path, frame_id="map")
+```
+
+ROS conventions to know: `data` is row-major from the map origin, and y points up.
+So a grid row is a y index and a column is an x index, and `origin` is the outer
+corner of cell (0, 0). gridplan's own plots draw row 0 at the top, so maps look
+vertically flipped compared with RViz. Planning is not affected.
+
 ### Benchmark
 
 ```powershell
@@ -348,7 +435,7 @@ What the results show:
 .venv\Scripts\python -m ruff format --check .
 ```
 
-The suite has about 1,100 tests and covers:
+The suite has about 1,300 tests and covers:
 
 - **Required cases:** a simple path, no path, start equal to goal, and start or
   goal inside an obstacle.
@@ -364,6 +451,13 @@ The suite has about 1,100 tests and covers:
   every repaired plan equals a fresh optimal search on the updated map.
   This includes a stress test on large, open maps, which caught a floating-point bug
   in the priority keys (see `DStarLite._key`).
+- **3D:** A* equals Dijkstra on random voxel grids for 6, 18 and 26-connectivity;
+  the 3D heuristics are checked for admissibility and consistency; and a stack of
+  identical layers must give exactly the 2D optimal cost.
+- **ROS 2:** map layout (y points up), thresholds, coordinate round trips, and the
+  `nav_msgs/Path` contents. These run locally with stand-in messages. In CI, a job
+  in the official `ros:jazzy` container runs them against the real message types
+  and runs the node end to end (map, start and goal in, `/plan` out).
 - **Map I/O round trips.**
 - **Headless visualizer tests.**
 - **End-to-end runs** of the demo and benchmark scripts.
@@ -380,8 +474,11 @@ src/gridplan/
   smoothing.py    smooth_path, line_of_sight, supercover_cells
   theta_star.py   theta_star (any-angle A*)
   dstar_lite.py   DStarLite (incremental replanning), navigate (simulation)
-  viz.py          plot_result, animate_search, plot_navigation
-scripts/          demo.py, replan_demo.py, benchmark.py, generate_maps.py
+  grid3d.py       VoxelGrid, random_voxel_grid (6/18/26-connectivity)
+  ros.py          nav_msgs/OccupancyGrid <-> grid, world <-> cell, nav_msgs/Path
+  ros_node.py     ROS 2 planner node (PlannerCore + rclpy wiring)
+  viz.py          plot_result, animate_search, plot_navigation, plot_result_3d
+scripts/          demo.py, demo3d.py, replan_demo.py, benchmark.py, generate_maps.py
 maps/             sample maps
 tests/            pytest suite
 ```
@@ -389,10 +486,11 @@ tests/            pytest suite
 ## Roadmap
 
 Done: Weighted A\* (the `weight` parameter), obstacle inflation, path smoothing,
-Theta\* and D\* Lite. Still to come:
+Theta\*, D\* Lite, 3D voxel grids and the ROS 2 adapter. Possible next steps:
 
-- 3D grids
-- ROS 2 integration: `nav_msgs/OccupancyGrid` in, `nav_msgs/Path` out
+- Extend Theta\*, D\* Lite, inflation and smoothing to 3D
+- A Nav2 global-planner plugin, so gridplan can be used inside the Nav2 stack
+- A cost-aware search that uses the full 0–100 map values instead of a threshold
 
 ## License
 
