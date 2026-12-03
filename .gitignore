@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Environments
+.venv/
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+
+# Generated outputs
+*.gif
+out/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
