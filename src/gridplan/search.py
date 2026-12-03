@@ -1,0 +1,346 @@
+"""Best-first graph search on occupancy grids: A*, Dijkstra and Greedy Best-First.
+
+All three algorithms run the **same engine** (:func:`best_first_search`). They
+differ only in the priority used to order the open set:
+
+==================  ===================  ======================================
+Algorithm           priority f(n)        guarantee
+==================  ===================  ======================================
+A*                  g(n) + w * h(n)      optimal if h is consistent and w = 1
+Dijkstra            g(n)                 optimal; ignores the goal direction
+Greedy Best-First   h(n)                 fast, but not optimal
+==================  ===================  ======================================
+
+``g(n)`` is the cheapest known cost from the start to ``n``, and ``h(n)`` is the
+heuristic estimate from ``n`` to the goal.
+"""
+
+from __future__ import annotations
+
+import heapq
+import itertools
+import math
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Protocol
+
+from gridplan.grid import Cell, Connectivity, OccupancyGrid
+from gridplan.heuristics import Heuristic, default_heuristic, zero
+
+PriorityFn = Callable[[float, float], float]
+"""Maps ``(g, h)`` to the priority used to order the open set (lower = sooner)."""
+
+
+class SearchStatus(Enum):
+    """Outcome of a search."""
+
+    SUCCESS = "success"
+    NO_PATH = "no_path"
+    START_INVALID = "start_invalid"
+    GOAL_INVALID = "goal_invalid"
+
+
+@dataclass(frozen=True)
+class SearchTrace:
+    """Step-by-step record of a search, for visualization.
+
+    Attributes:
+        expanded: Cells in the order they were expanded (popped and closed).
+        discovered: ``discovered[i]`` lists the cells pushed onto the open set
+            while expanding ``expanded[i]``. The start cell, pushed before the
+            first expansion, is not included.
+    """
+
+    expanded: list[Cell] = field(default_factory=list)
+    discovered: list[list[Cell]] = field(default_factory=list)
+
+    def open_set_after(self, step: int) -> set[Cell]:
+        """Cells on the open set (discovered but not yet expanded) after ``step`` expansions."""
+        seen: set[Cell] = set()
+        for cells in self.discovered[:step]:
+            seen.update(cells)
+        if self.expanded:
+            seen.add(self.expanded[0])  # the start, which was pushed before step 0
+        return seen - set(self.expanded[:step])
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    """What a planner returns.
+
+    Attributes:
+        status: Why the search ended.
+        path: Cells from start to goal inclusive; empty unless ``status`` is SUCCESS.
+        cost: Total path cost; ``math.inf`` when there is no path.
+        nodes_expanded: Number of cells popped from the open set and closed.
+        runtime_s: Wall-clock search time in seconds.
+        trace: Expansion record, only present when requested with ``record_trace``.
+    """
+
+    status: SearchStatus
+    path: list[Cell]
+    cost: float
+    nodes_expanded: int
+    runtime_s: float
+    trace: SearchTrace | None = None
+
+    @property
+    def success(self) -> bool:
+        """Whether a path was found."""
+        return self.status is SearchStatus.SUCCESS
+
+
+class Planner(Protocol):
+    """The common interface of :func:`astar`, :func:`dijkstra` and :func:`greedy_best_first`."""
+
+    def __call__(
+        self,
+        grid: OccupancyGrid,
+        start: Cell,
+        goal: Cell,
+        *,
+        connectivity: Connectivity = ...,
+        record_trace: bool = ...,
+    ) -> SearchResult:
+        """Plan a path from ``start`` to ``goal`` on ``grid``."""
+        ...
+
+
+# --- public planners ----------------------------------------------------------
+
+
+def astar(
+    grid: OccupancyGrid,
+    start: Cell,
+    goal: Cell,
+    *,
+    heuristic: Heuristic | None = None,
+    connectivity: Connectivity = Connectivity.EIGHT,
+    weight: float = 1.0,
+    record_trace: bool = False,
+) -> SearchResult:
+    """Plan with A*, using priority ``f = g + weight * h``.
+
+    Args:
+        grid: The map.
+        start: Start cell ``(row, col)``.
+        goal: Goal cell ``(row, col)``.
+        heuristic: Estimate of the remaining cost. Defaults to the tightest
+            admissible one for ``connectivity`` (Manhattan for 4, Octile for 8).
+        connectivity: Allowed moves.
+        weight: Heuristic weight. ``1.0`` is classic, optimal A*. ``> 1`` is
+            Weighted A*: faster, with cost at most ``weight`` times the optimum.
+        record_trace: Record the expansion order for visualization.
+
+    Returns:
+        The search result.
+
+    Raises:
+        ValueError: If ``start`` or ``goal`` is out of bounds, or ``weight`` is negative.
+    """
+    if weight < 0:
+        raise ValueError(f"weight must be non-negative, got {weight}")
+    h = heuristic if heuristic is not None else default_heuristic(connectivity)
+    return best_first_search(
+        grid,
+        start,
+        goal,
+        heuristic=h,
+        priority=lambda g, h_value: g + weight * h_value,
+        connectivity=connectivity,
+        record_trace=record_trace,
+    )
+
+
+def dijkstra(
+    grid: OccupancyGrid,
+    start: Cell,
+    goal: Cell,
+    *,
+    connectivity: Connectivity = Connectivity.EIGHT,
+    record_trace: bool = False,
+) -> SearchResult:
+    """Plan with Dijkstra's algorithm (priority ``f = g``). Always optimal.
+
+    See :func:`astar` for the arguments.
+    """
+    return best_first_search(
+        grid,
+        start,
+        goal,
+        heuristic=zero,
+        priority=lambda g, _h: g,
+        connectivity=connectivity,
+        record_trace=record_trace,
+    )
+
+
+def greedy_best_first(
+    grid: OccupancyGrid,
+    start: Cell,
+    goal: Cell,
+    *,
+    heuristic: Heuristic | None = None,
+    connectivity: Connectivity = Connectivity.EIGHT,
+    record_trace: bool = False,
+) -> SearchResult:
+    """Plan with Greedy Best-First search (priority ``f = h``). Fast but not optimal.
+
+    It ignores the cost already travelled and always heads for whatever looks
+    closest to the goal, so it can be lured into long detours.
+
+    See :func:`astar` for the arguments.
+    """
+    h = heuristic if heuristic is not None else default_heuristic(connectivity)
+    return best_first_search(
+        grid,
+        start,
+        goal,
+        heuristic=h,
+        priority=lambda _g, h_value: h_value,
+        connectivity=connectivity,
+        record_trace=record_trace,
+    )
+
+
+# --- engine -------------------------------------------------------------------
+
+
+def best_first_search(
+    grid: OccupancyGrid,
+    start: Cell,
+    goal: Cell,
+    *,
+    heuristic: Heuristic,
+    priority: PriorityFn,
+    connectivity: Connectivity = Connectivity.EIGHT,
+    record_trace: bool = False,
+) -> SearchResult:
+    """Generic best-first search, the engine behind every planner in this module.
+
+    Open-set entries are ``(f, h, counter, cell)`` tuples in a binary heap:
+
+    * ``f`` orders the search.
+    * ``h`` breaks ties on ``f`` in favour of the cell nearer the goal, which
+      avoids expanding many equally good cells on open ground.
+    * ``counter`` breaks remaining ties first-in-first-out, which keeps results
+      deterministic and means tuples never fall through to comparing cells.
+
+    ``f`` is rounded to ``_F_DECIMALS`` places before going on the heap. With
+    sqrt(2) diagonals, ``g`` (a running sum) and ``h`` (a closed-form formula) pick
+    up different floating-point error, so mathematically equal ``f`` values would
+    differ in the last bit and the ``h`` tie-break would never fire. Only the heap
+    key is rounded; ``g`` and the returned cost stay exact.
+
+    ``heapq`` has no decrease-key, so we use **lazy deletion**: when a cheaper
+    route to a cell is found we push a new entry and leave the old one in the
+    heap; stale entries are skipped when popped because the cell is already
+    closed. A closed cell is never reopened, which is correct for A* with a
+    consistent heuristic and for Dijkstra.
+
+    Args:
+        grid: The map.
+        start: Start cell.
+        goal: Goal cell.
+        heuristic: ``h(cell, goal)``.
+        priority: ``f(g, h)``.
+        connectivity: Allowed moves.
+        record_trace: Record the expansion order for visualization.
+
+    Returns:
+        The search result.
+
+    Raises:
+        ValueError: If ``start`` or ``goal`` is out of bounds.
+    """
+    t_start = time.perf_counter()
+    _check_in_bounds(grid, start, "start")
+    _check_in_bounds(grid, goal, "goal")
+    if not grid.is_free(start):
+        return _failure(SearchStatus.START_INVALID, 0, t_start)
+    if not grid.is_free(goal):
+        return _failure(SearchStatus.GOAL_INVALID, 0, t_start)
+
+    trace = SearchTrace() if record_trace else None
+    counter = itertools.count()
+    h_start = heuristic(start, goal)
+    open_heap: list[tuple[float, float, int, Cell]] = [
+        (_heap_key(priority(0.0, h_start)), h_start, next(counter), start)
+    ]
+    g_cost: dict[Cell, float] = {start: 0.0}
+    came_from: dict[Cell, Cell] = {}
+    closed: set[Cell] = set()
+
+    while open_heap:
+        cell = heapq.heappop(open_heap)[-1]
+        if cell in closed:
+            continue  # stale entry left behind by lazy deletion
+        closed.add(cell)
+        if trace is not None:
+            trace.expanded.append(cell)
+            trace.discovered.append([])
+
+        if cell == goal:
+            path = reconstruct_path(came_from, goal)
+            return SearchResult(
+                SearchStatus.SUCCESS, path, g_cost[goal], len(closed), _elapsed(t_start), trace
+            )
+
+        for neighbor, step_cost in grid.neighbors(cell, connectivity):
+            if neighbor in closed:
+                continue
+            new_g = g_cost[cell] + step_cost
+            if new_g < g_cost.get(neighbor, math.inf):
+                g_cost[neighbor] = new_g
+                came_from[neighbor] = cell
+                h = heuristic(neighbor, goal)
+                f = _heap_key(priority(new_g, h))
+                heapq.heappush(open_heap, (f, h, next(counter), neighbor))
+                if trace is not None:
+                    trace.discovered[-1].append(neighbor)
+
+    return _failure(SearchStatus.NO_PATH, len(closed), t_start, trace)
+
+
+def reconstruct_path(came_from: dict[Cell, Cell], goal: Cell) -> list[Cell]:
+    """Follow parent links back from ``goal`` and return the path start -> goal."""
+    path = [goal]
+    while path[-1] in came_from:
+        path.append(came_from[path[-1]])
+    path.reverse()
+    return path
+
+
+def path_cost(path: Sequence[Cell]) -> float:
+    """Sum of step lengths along ``path`` (1 per straight step, sqrt(2) per diagonal)."""
+    return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in itertools.pairwise(path))
+
+
+# --- helpers ------------------------------------------------------------------
+
+_F_DECIMALS = 9
+"""Precision of heap keys; far finer than any real step cost, coarser than float noise."""
+
+
+def _heap_key(f: float) -> float:
+    return round(f, _F_DECIMALS)
+
+
+def _check_in_bounds(grid: OccupancyGrid, cell: Cell, name: str) -> None:
+    if not grid.in_bounds(cell):
+        raise ValueError(f"{name} {cell} is outside the grid of shape {grid.shape}")
+
+
+def _elapsed(t_start: float) -> float:
+    return time.perf_counter() - t_start
+
+
+def _failure(
+    status: SearchStatus,
+    nodes_expanded: int,
+    t_start: float,
+    trace: SearchTrace | None = None,
+) -> SearchResult:
+    return SearchResult(status, [], math.inf, nodes_expanded, _elapsed(t_start), trace)
