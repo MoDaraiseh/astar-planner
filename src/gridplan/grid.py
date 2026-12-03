@@ -11,7 +11,7 @@ import math
 from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol
+from typing import Any, Protocol, TypeVar
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -20,7 +20,11 @@ Cell = tuple[int, int]
 """A 2D grid cell as ``(row, col)``."""
 
 Node = tuple[int, ...]
-"""A cell of any dimension; what the generic search engine works with."""
+"""A cell of any dimension."""
+
+CellT = TypeVar("CellT", bound=tuple[int, ...])
+"""The cell type of a particular grid: ``Cell`` for 2D, ``Cell3D`` for 3D. The search
+engine is generic over it, so planning on a 2D grid gives a 2D path, and so on."""
 
 SQRT2 = math.sqrt(2.0)
 """Cost of one diagonal step on a unit grid."""
@@ -61,7 +65,7 @@ class Connectivity(Enum):
         return {4: 1, 8: 2, 6: 1, 18: 2, 26: 3}[self.value]
 
 
-class SearchSpace(Protocol):
+class SearchSpace(Protocol[CellT]):
     """What the search engine needs from a grid.
 
     :class:`OccupancyGrid` and :class:`gridplan.grid3d.VoxelGrid` both provide it.
@@ -72,15 +76,15 @@ class SearchSpace(Protocol):
         """Grid size along each axis."""
         ...
 
-    def in_bounds(self, cell: Node) -> bool:
+    def in_bounds(self, cell: CellT) -> bool:
         """Whether ``cell`` lies inside the grid."""
         ...
 
-    def is_free(self, cell: Node) -> bool:
+    def is_free(self, cell: CellT) -> bool:
         """Whether ``cell`` is inside the grid and not an obstacle."""
         ...
 
-    def neighbors(self, cell: Node, connectivity: Connectivity) -> Iterator[tuple[Node, float]]:
+    def neighbors(self, cell: CellT, connectivity: Connectivity) -> Iterator[tuple[CellT, float]]:
         """Free cells one legal move away, with the move's cost."""
         ...
 
@@ -94,7 +98,7 @@ def check_connectivity(connectivity: Connectivity, dims: int) -> None:
         )
 
 
-def resolve_connectivity(grid: SearchSpace, connectivity: Connectivity | None) -> Connectivity:
+def resolve_connectivity(grid: SearchSpace[Any], connectivity: Connectivity | None) -> Connectivity:
     """Validate ``connectivity`` for ``grid``, or pick the default: EIGHT (2D) / TWENTY_SIX (3D)."""
     dims = len(grid.shape)
     if connectivity is None:
@@ -161,13 +165,21 @@ class OccupancyGrid:
             weight: How strongly the costs count (see the class docstring).
         """
         return OccupancyGrid(
-            self.occupied, self.resolution, self.origin, costs=costs, cost_weight=weight
+            self.occupied,
+            self.resolution,
+            self.origin,
+            costs=np.asarray(costs, dtype=float),
+            cost_weight=weight,
         )
 
     def with_occupied(self, occupied: ArrayLike) -> OccupancyGrid:
         """Return a copy with a different obstacle array but the same metadata and costs."""
         return OccupancyGrid(
-            occupied, self.resolution, self.origin, costs=self.costs, cost_weight=self.cost_weight
+            np.asarray(occupied, dtype=bool),
+            self.resolution,
+            self.origin,
+            costs=self.costs,
+            cost_weight=self.cost_weight,
         )
 
     @classmethod

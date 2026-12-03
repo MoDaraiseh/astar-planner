@@ -184,12 +184,23 @@ def test_animate_search_requires_trace():
 # --- demo script --------------------------------------------------------------
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "args",
     [
         ["--map", "maps/maze.txt", "--save", "{tmp}/maze.png"],
         ["--map", "maps/warehouse.png", "--conn", "4", "--save", "{tmp}/wh.png"],
-        ["--random", "12x16", "--seed", "1", "--animate", "--save", "{tmp}/r.gif"],
+        [
+            "--random",
+            "12x16",
+            "--seed",
+            "1",
+            "--animate",
+            "--max-frames",
+            "20",
+            "--save",
+            "{tmp}/r.gif",
+        ],
         [
             "--map",
             "maps/warehouse.png",
@@ -201,7 +212,18 @@ def test_animate_search_requires_trace():
             "{tmp}/inflated.png",
         ],
         ["--map", "maps/open_field.txt", "--smooth", "--save", "{tmp}/smooth.png"],
-        ["--random", "12x16", "--seed", "1", "--smooth", "--animate", "--save", "{tmp}/smooth.gif"],
+        [
+            "--random",
+            "12x16",
+            "--seed",
+            "1",
+            "--smooth",
+            "--animate",
+            "--max-frames",
+            "20",
+            "--save",
+            "{tmp}/smooth.gif",
+        ],
     ],
     ids=["ascii", "png", "random-gif", "inflated", "smooth", "smooth-gif"],
 )
@@ -220,6 +242,7 @@ def test_demo_script_runs(tmp_path, args):
     assert saved.stat().st_size > 0
 
 
+@pytest.mark.slow
 def test_demo_reports_robot_too_large():
     completed = subprocess.run(
         [
@@ -255,6 +278,7 @@ def test_plot_navigation():
     assert list(ax.lines[0].get_xdata()) == [c for _, c in nav.trajectory]
 
 
+@pytest.mark.slow
 def test_replan_demo_script_runs(tmp_path):
     out = tmp_path / "nav.png"
     completed = subprocess.run(
@@ -277,6 +301,7 @@ def test_replan_demo_script_runs(tmp_path):
     assert out.stat().st_size > 0
 
 
+@pytest.mark.slow
 def test_demo_runs_theta_star():
     completed = subprocess.run(
         [
@@ -319,6 +344,7 @@ def test_cost_shading_and_legend():
     assert "high cost" in labels
 
 
+@pytest.mark.slow
 def test_demo_cost_weight_reports_clearance():
     args = [
         "--map",

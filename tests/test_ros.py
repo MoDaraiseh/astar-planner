@@ -26,7 +26,7 @@ from gridplan.ros import (
     world_to_cell,
     yaw_to_quaternion,
 )
-from gridplan.ros_node import PlannerCore, PlannerSettings
+from gridplan.ros_node import PlannerCore, PlannerSettings, settings_from_parameters
 
 HAVE_ROS = importlib.util.find_spec("rclpy") is not None
 
@@ -319,7 +319,16 @@ def test_node_end_to_end(msgs):  # pragma: no cover - runs in the ROS CI job
 
     rclpy.init()
     try:
-        planner = _make_node_class()()
+        from rclpy.parameter import Parameter
+
+        # Integer values for float parameters, as `-p cost_weight:=0` would give.
+        planner = _make_node_class()(
+            parameter_overrides=[
+                Parameter("cost_weight", value=0),
+                Parameter("robot_radius", value=0),
+            ]
+        )
+        assert planner.core.settings.cost_weight == 0.0
         helper = rclpy.create_node("gridplan_test_helper")
         map_qos = QoSProfile(
             depth=1,
@@ -440,3 +449,19 @@ def test_settings_reject_costs_with_theta():
         PlannerSettings(algorithm="theta", cost_weight=1.0)
     with pytest.raises(ValueError, match="cost_weight"):
         PlannerSettings(cost_weight=-1.0)
+
+
+def test_parameters_convert_leniently():
+    # `-p cost_weight:=3` and `-p robot_radius:=0` arrive as integers.
+    settings = settings_from_parameters({"cost_weight": 3, "robot_radius": 0, "connectivity": 4.0})
+    assert settings.cost_weight == 3.0 and isinstance(settings.cost_weight, float)
+    assert settings.robot_radius == 0.0
+    assert settings.connectivity == 4 and isinstance(settings.connectivity, int)
+    with pytest.raises(ValueError, match="connectivity"):
+        settings_from_parameters({"connectivity": 4.5})
+    with pytest.raises(ValueError, match="smooth"):
+        settings_from_parameters({"smooth": "yes"})
+    with pytest.raises(ValueError, match="cost_weight"):
+        settings_from_parameters({"cost_weight": True})
+    with pytest.raises(ValueError, match="unknown"):
+        settings_from_parameters({"speed": 1.0})

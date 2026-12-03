@@ -66,6 +66,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--smooth", action="store_true", help="smooth the path (any-angle)")
     parser.add_argument("--animate", action="store_true", help="animate the search")
+    parser.add_argument(
+        "--max-frames",
+        type=int,
+        default=150,
+        help="cap on animation frames (long searches are subsampled)",
+    )
     parser.add_argument("--save", type=Path, help="save to .png (plot) or .gif (animation)")
     parser.add_argument("--no-show", action="store_true", help="do not open a window")
     return parser
@@ -178,7 +184,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.save is not None:
         args.save.parent.mkdir(parents=True, exist_ok=True)
     if args.animate:
-        anim = animate_search(grid, result, start, goal, inflated=inflated, smoothed=smoothed)
+        anim = animate_search(
+            grid,
+            result,
+            start,
+            goal,
+            inflated=inflated,
+            smoothed=smoothed,
+            max_frames=args.max_frames,
+        )
         if args.save is not None:
             anim.save(args.save, writer="pillow", fps=20)
             print(f"saved          {args.save}")

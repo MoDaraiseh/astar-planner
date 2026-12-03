@@ -131,9 +131,8 @@ class DStarLite:
 
     def move_start(self, new_start: Cell) -> None:
         """Tell the planner the robot has moved to ``new_start``."""
-        if not (0 <= new_start[0] < self._occupied.shape[0]):
-            raise ValueError(f"start {new_start} is outside the grid")
-        if not (0 <= new_start[1] < self._occupied.shape[1]):
+        rows, cols = self._occupied.shape
+        if not (0 <= new_start[0] < rows and 0 <= new_start[1] < cols):
             raise ValueError(f"start {new_start} is outside the grid")
         self._km += self._h(self.start, new_start)
         self.start = new_start
