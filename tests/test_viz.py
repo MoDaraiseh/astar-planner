@@ -201,7 +201,7 @@ def test_animate_search_requires_trace():
             "{tmp}/inflated.png",
         ],
         ["--map", "maps/open_field.txt", "--smooth", "--save", "{tmp}/smooth.png"],
-        ["--map", "maps/trap.txt", "--smooth", "--animate", "--save", "{tmp}/smooth.gif"],
+        ["--random", "12x16", "--seed", "1", "--smooth", "--animate", "--save", "{tmp}/smooth.gif"],
     ],
     ids=["ascii", "png", "random-gif", "inflated", "smooth", "smooth-gif"],
 )
