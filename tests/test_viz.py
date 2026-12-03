@@ -14,6 +14,7 @@ from conftest import grid_from_rows  # noqa: E402
 from gridplan.grid import OccupancyGrid  # noqa: E402
 from gridplan.inflation import inflate  # noqa: E402
 from gridplan.search import astar  # noqa: E402
+from gridplan.smoothing import smooth_path  # noqa: E402
 from gridplan.viz import (  # noqa: E402
     COLORS,
     animate_search,
@@ -91,6 +92,30 @@ def test_plot_result_with_inflation_adds_legend_entry():
     ax = plot_result(GRID, result, START, GOAL, inflated=inflated)
     labels = [text.get_text() for text in ax.get_legend().get_texts()]
     assert labels[:2] == ["obstacle", "inflation"]
+
+
+def test_plot_result_with_smoothed_path():
+    grid = OccupancyGrid.empty(6, 8)
+    result = astar(grid, (0, 0), (5, 7), record_trace=True)
+    smoothed = smooth_path(grid, result.path)
+    ax = plot_result(grid, result, (0, 0), (5, 7), smoothed=smoothed)
+    grid_line, smooth_line = ax.lines[:2]
+    assert grid_line.get_linestyle() == "--"  # grid path drawn dashed underneath
+    assert list(smooth_line.get_xdata()) == [c for _, c in smoothed]
+    assert list(smooth_line.get_ydata()) == [r for r, _ in smoothed]
+    labels = [text.get_text() for text in ax.get_legend().get_texts()]
+    assert "grid path" in labels and "smoothed" in labels and "path" not in labels
+    assert "smoothed 8.60" in ax.get_title(loc="left")  # hypot(5, 7) = 8.602
+
+
+def test_animation_reveals_smoothed_path(tmp_path):
+    result = astar(GRID, START, GOAL, record_trace=True)
+    smoothed = smooth_path(GRID, result.path)
+    anim = animate_search(GRID, result, START, GOAL, smoothed=smoothed, hold_frames=1)
+    path_lines = plt.gcf().axes[0].lines[:2]
+    assert not any(line.get_visible() for line in path_lines)
+    anim.save(tmp_path / "s.gif", writer="pillow", fps=10)
+    assert all(line.get_visible() for line in path_lines)
 
 
 def test_plot_result_without_trace_omits_search_layers():
@@ -175,8 +200,10 @@ def test_animate_search_requires_trace():
             "--save",
             "{tmp}/inflated.png",
         ],
+        ["--map", "maps/open_field.txt", "--smooth", "--save", "{tmp}/smooth.png"],
+        ["--map", "maps/trap.txt", "--smooth", "--animate", "--save", "{tmp}/smooth.gif"],
     ],
-    ids=["ascii", "png", "random-gif", "inflated"],
+    ids=["ascii", "png", "random-gif", "inflated", "smooth", "smooth-gif"],
 )
 def test_demo_script_runs(tmp_path, args):
     args = [a.format(tmp=tmp_path) for a in args]

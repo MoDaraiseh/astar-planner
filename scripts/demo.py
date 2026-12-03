@@ -20,7 +20,8 @@ from gridplan.grid import Cell, Connectivity, OccupancyGrid
 from gridplan.heuristics import HEURISTICS, is_admissible
 from gridplan.inflation import inflate
 from gridplan.maps import corner_endpoints, load_ascii, load_png, random_grid
-from gridplan.search import ALGORITHMS, SearchResult, SearchStatus, plan
+from gridplan.search import ALGORITHMS, SearchResult, SearchStatus, path_cost, plan
+from gridplan.smoothing import smooth_path
 
 
 def parse_cell(text: str) -> Cell:
@@ -53,6 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--inflate-border", action="store_true", help="also keep the robot away from the map edge"
     )
+    parser.add_argument("--smooth", action="store_true", help="smooth the path (any-angle)")
     parser.add_argument("--animate", action="store_true", help="animate the search")
     parser.add_argument("--save", type=Path, help="save to .png (plot) or .gif (animation)")
     parser.add_argument("--no-show", action="store_true", help="do not open a window")
@@ -142,15 +144,21 @@ def main(argv: list[str] | None = None) -> int:
         zone = "an obstacle or its inflation zone" if inflated is not None else "an obstacle"
         print(f"hint           the {which} {cell} is inside {zone}")
 
+    smoothed = None
+    if args.smooth and result.success:
+        # Smooth against the grid that was searched, so segments respect the inflation.
+        smoothed = smooth_path(planning_grid, result.path)
+        print(f"smoothed       {path_cost(smoothed):.3f}  ({len(smoothed)} waypoints)")
+
     if args.save is not None:
         args.save.parent.mkdir(parents=True, exist_ok=True)
     if args.animate:
-        anim = animate_search(grid, result, start, goal, inflated=inflated)
+        anim = animate_search(grid, result, start, goal, inflated=inflated, smoothed=smoothed)
         if args.save is not None:
             anim.save(args.save, writer="pillow", fps=20)
             print(f"saved          {args.save}")
     else:
-        ax = plot_result(grid, result, start, goal, inflated=inflated)
+        ax = plot_result(grid, result, start, goal, inflated=inflated, smoothed=smoothed)
         if args.save is not None:
             ax.figure.savefig(args.save, dpi=120, bbox_inches="tight")
             print(f"saved          {args.save}")

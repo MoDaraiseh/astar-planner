@@ -28,6 +28,9 @@ python -m venv .venv                                         # once
 - `src/gridplan/maps.py`: ASCII and PNG I/O, `random_grid`, `random_maze`, `corner_endpoints`.
 - `src/gridplan/inflation.py`: `inflate(grid, robot_radius_m)`; obstacle cells are squares,
   blocked if a disk of that radius would overlap one (touching allowed). numpy only, no scipy.
+- `src/gridplan/smoothing.py`: `smooth_path` (greedy line-of-sight shortcutting),
+  `line_of_sight`, `supercover_cells` (exact integer traversal; corner crossings check both
+  side cells, matching no-corner-cutting). Smooth against the grid that was searched.
 - `src/gridplan/viz.py`: `plot_result`, `animate_search`, `trace_frames`, `COLORS`.
 - `tests/conftest.py`: holds `reference_costs`, an independent Dijkstra used as ground
   truth. Do not replace it with `gridplan.search`.
