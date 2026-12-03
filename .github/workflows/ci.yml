@@ -3,7 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
-  pull_request:
+  pull_request: {}
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -12,23 +13,31 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Actions are pinned to full commit SHAs, not mutable tags; Dependabot
+# (.github/dependabot.yml) proposes updates.
+
 jobs:
   lint:
-    name: Lint (ruff)
+    name: Lint and types (ruff, mypy)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
           cache: pip
       - run: python -m pip install -e ".[dev]"
       - run: python -m ruff check .
       - run: python -m ruff format --check .
+      - run: python -m mypy
 
   test:
     name: Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -40,17 +49,21 @@ jobs:
     env:
       MPLBACKEND: Agg  # headless matplotlib
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - run: python -m pip install -e ".[dev]"
-      - run: python -m pytest
+      - name: pytest (all tests, including the slow script tests)
+        run: python -m pytest --cov=gridplan --cov-report=term
 
   ros2:
     name: ROS 2 Jazzy (real messages + node end-to-end)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container: ros:jazzy
     env:
       MPLBACKEND: Agg
@@ -58,7 +71,9 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install message packages and gridplan
         run: |
           apt-get update
@@ -71,18 +86,16 @@ jobs:
         run: |
           source /opt/ros/jazzy/setup.bash
           /opt/venv/bin/python -c "import rclpy, nav_msgs.msg; print('ROS 2 found')"
-          /opt/venv/bin/python -m pytest tests/test_ros.py -v -rs
+          /opt/venv/bin/python -m pytest tests/test_ros.py -v -rs | tee out.txt
           # Fail if the end-to-end test was skipped, i.e. ROS was not really used.
-          /opt/venv/bin/python -m pytest tests/test_ros.py -q -rs | tee out.txt
           ! grep -q "SKIPPED" out.txt
       - name: Console script is installed
-        run: |
-          source /opt/ros/jazzy/setup.bash
-          test -x /opt/venv/bin/gridplan-ros-planner
+        run: test -x /opt/venv/bin/gridplan-ros-planner
 
   nav2:
     name: Nav2 plugin (colcon build + planner_server end-to-end)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     container: ros:jazzy
     env:
       MPLBACKEND: Agg
@@ -90,7 +103,9 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Nav2, build tools and gridplan
         run: |
           apt-get update
@@ -101,7 +116,7 @@ jobs:
             ros-jazzy-tf2-ros ros-jazzy-pluginlib
           python3 -m venv --system-site-packages /opt/venv
           /opt/venv/bin/python -m pip install -e .
-      - name: Build the plugin
+      - name: Build the plugin (warnings are errors)
         run: |
           source /opt/ros/jazzy/setup.bash
           colcon build --base-paths ros2 --event-handlers console_direct+
