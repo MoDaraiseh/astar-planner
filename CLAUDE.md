@@ -7,23 +7,44 @@ design decisions over cleverness.
 ## Commands (run from repo root; Windows paths)
 
 ```powershell
-python -m venv .venv                              # once
-.venv\Scripts\python -m pip install -e ".[dev]"   # once / after dep changes
-.venv\Scripts\python -m pytest                    # tests
-.venv\Scripts\python -m ruff check .              # lint
-.venv\Scripts\python -m ruff format .             # format (use --check in CI)
+python -m venv .venv                                         # once
+.venv\Scripts\python -m pip install -e ".[dev]"              # once / after dep changes
+.venv\Scripts\python -m pytest                               # all tests (~45 s; scripts run as subprocesses)
+.venv\Scripts\python -m pytest tests/test_search.py -q       # one file
+.venv\Scripts\python -m ruff check .                         # lint
+.venv\Scripts\python -m ruff format .                        # format (--check to verify only)
+.venv\Scripts\python scripts/demo.py --map maps/maze.txt     # plot a plan
+.venv\Scripts\python scripts/demo.py --map maps/trap.txt --algo greedy --animate
+.venv\Scripts\python scripts/benchmark.py                    # comparison table
+.venv\Scripts\python scripts/generate_maps.py                # regenerate maps/
 ```
+
+## Layout
+
+- `src/gridplan/grid.py`: `OccupancyGrid`, `Connectivity`, `neighbors()` (no corner-cutting).
+- `src/gridplan/heuristics.py`: heuristics, `HEURISTICS` registry, `ADMISSIBLE` table.
+- `src/gridplan/search.py`: `best_first_search` engine, the `astar`, `dijkstra` and
+  `greedy_best_first` planners, the `plan()` dispatcher, and `SearchResult`.
+- `src/gridplan/maps.py`: ASCII and PNG I/O, `random_grid`, `random_maze`, `corner_endpoints`.
+- `src/gridplan/viz.py`: `plot_result`, `animate_search`, `trace_frames`, `COLORS`.
+- `tests/conftest.py`: holds `reference_costs`, an independent Dijkstra used as ground
+  truth. Do not replace it with `gridplan.search`.
 
 ## Conventions
 
 - `src/` layout; package is `gridplan`. Python >=3.11, deps limited to numpy + matplotlib.
 - Coordinates are `(row, col)` tuples (`Cell`), matching numpy indexing. Never `(x, y)`.
-- `OccupancyGrid.occupied` is a bool array, `True` = obstacle.
+  When plotting, x = col and y = row.
+- `OccupancyGrid.occupied` is a read-only bool array, `True` = obstacle.
 - Type hints on every function; Google-style docstrings (ruff `D` rules enforce this in `src/`).
 - Small, focused functions. One generic search engine; algorithms differ only by priority.
-- Planners return a `SearchResult`; a start/goal inside an obstacle is a status, out of
-  bounds raises `ValueError`.
+  New planners should return `SearchResult` and match the `Planner` protocol.
+- Planners return a status for a start/goal inside an obstacle; out of bounds raises `ValueError`.
 - Randomness always takes an explicit `seed` (`np.random.default_rng(seed)`).
-- Tests in `tests/`, pytest only (no hypothesis); property tests parametrize over seeds.
+- `viz.py` imports `pyplot` lazily; tests use the Agg backend. Colors in `COLORS` were
+  CVD-validated. Re-validate if changed, and never rely on color alone (legend + marker shape).
+- Tests: pytest only (no hypothesis); property tests parametrize over seeds; no skips
+  as a way to dodge bad random inputs (pick valid inputs instead).
 - Every milestone: tests + ruff clean, then a commit with a conventional message
   (`feat:`, `fix:`, `chore:`, `docs:`, `test:`).
+- Generated outputs go in `out/` (git-ignored). `docs/` holds the README images.
