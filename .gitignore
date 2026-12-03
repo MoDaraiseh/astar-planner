@@ -11,6 +11,9 @@ dist/
 # Tool caches
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
 
 # Generated outputs
 *.gif
@@ -25,3 +28,6 @@ Thumbs.db
 # colcon (ROS 2 workspace) outputs
 install/
 log/
+
+# Claude Code: personal settings stay local
+.claude/settings.local.json
