@@ -54,6 +54,17 @@ def reference_costs(
     return dist
 
 
+def assert_valid_path(
+    grid: OccupancyGrid, path: list[Cell], start: Cell, goal: Cell, connectivity: Connectivity
+) -> None:
+    """A path must run start -> goal through free cells using only legal moves."""
+    assert path[0] == start
+    assert path[-1] == goal
+    for a, b in zip(path, path[1:], strict=False):
+        legal = {cell for cell, _ in grid.neighbors(a, connectivity)}
+        assert b in legal, f"illegal move {a} -> {b}"
+
+
 @pytest.fixture
 def make_grid() -> Callable[[list[str]], OccupancyGrid]:
     return grid_from_rows
