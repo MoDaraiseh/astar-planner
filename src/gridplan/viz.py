@@ -1,0 +1,271 @@
+"""Matplotlib visualization of searches: a static plot and a step-by-step animation.
+
+Layers, bottom to top: free space (white), obstacles, explored (closed) cells,
+the open set (frontier), the final path, then start and goal markers.
+
+Colors come from a palette checked with a color-vision-deficiency validator.
+Yellow and aqua are below 3:1 contrast on white, so every layer also has a
+legend label, and start and goal use different marker shapes.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Collection, Iterator
+from dataclasses import dataclass
+
+import numpy as np
+from matplotlib import colors as mcolors
+from matplotlib.animation import FuncAnimation
+from matplotlib.axes import Axes
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
+from numpy.typing import NDArray
+
+from gridplan.grid import Cell, OccupancyGrid
+from gridplan.search import SearchResult, SearchTrace
+
+COLORS: dict[str, str] = {
+    "free": "#ffffff",
+    "obstacle": "#2b2b2b",
+    "explored": "#cce3fd",  # light blue: recedes, reads as "already covered"
+    "open": "#f2a600",  # yellow: the frontier
+    "path": "#1757ac",  # dark blue: the answer, strongest mark
+    "start": "#00b894",  # aqua circle
+    "goal": "#ec4647",  # red star
+    "text": "#191919",
+}
+
+
+@dataclass(frozen=True)
+class Frame:
+    """Search state after ``step`` expansions, for one animation frame."""
+
+    step: int
+    explored: frozenset[Cell]
+    open_set: frozenset[Cell]
+
+
+# --- rendering ----------------------------------------------------------------
+
+
+def render_layers(
+    grid: OccupancyGrid,
+    explored: Collection[Cell] = (),
+    open_set: Collection[Cell] = (),
+) -> NDArray[np.floating]:
+    """Paint the cell layers into an RGB image of shape ``(rows, cols, 3)``."""
+    image = np.empty((*grid.shape, 3))
+    image[:] = mcolors.to_rgb(COLORS["free"])
+    image[grid.occupied] = mcolors.to_rgb(COLORS["obstacle"])
+    _paint(image, explored, COLORS["explored"])
+    _paint(image, open_set, COLORS["open"])
+    return image
+
+
+def _paint(image: NDArray[np.floating], cells: Collection[Cell], color: str) -> None:
+    """Set every cell in ``cells`` to ``color``."""
+    if cells:
+        rows, cols = zip(*cells, strict=True)
+        image[list(rows), list(cols)] = mcolors.to_rgb(color)
+
+
+def plot_result(
+    grid: OccupancyGrid,
+    result: SearchResult,
+    start: Cell,
+    goal: Cell,
+    *,
+    ax: Axes | None = None,
+    title: str | None = None,
+) -> Axes:
+    """Draw a finished search: obstacles, explored cells, open set, path and endpoints.
+
+    Explored and open cells are only drawn if ``result`` has a trace
+    (``record_trace=True``); otherwise just the map and path are shown.
+
+    Args:
+        grid: The map that was searched.
+        result: The planner's result.
+        start: Start cell, marked with a circle.
+        goal: Goal cell, marked with a star.
+        ax: Axes to draw on; a new figure is created if omitted.
+        title: Plot title; defaults to a summary of the result.
+
+    Returns:
+        The axes drawn on.
+    """
+    ax = ax if ax is not None else _new_axes(grid)
+    explored, open_set = _final_sets(result.trace)
+    ax.imshow(render_layers(grid, explored, open_set), origin="upper", interpolation="nearest")
+    _draw_path(ax, result.path)
+    _draw_endpoints(ax, start, goal)
+    _style_axes(ax, title if title is not None else summarize(result))
+    _add_legend(ax, with_search_layers=result.trace is not None)
+    return ax
+
+
+def summarize(result: SearchResult) -> str:
+    """One-line description of a result, e.g. for a plot title."""
+    runtime_ms = result.runtime_s * 1e3
+    if not result.success:
+        return f"{result.status.value} · {result.nodes_expanded} expanded · {runtime_ms:.1f} ms"
+    return f"cost {result.cost:.2f} · {result.nodes_expanded} expanded · {runtime_ms:.1f} ms"
+
+
+def _final_sets(trace: SearchTrace | None) -> tuple[set[Cell], set[Cell]]:
+    if trace is None:
+        return set(), set()
+    return set(trace.expanded), trace.open_set_after(len(trace.expanded))
+
+
+def _new_axes(grid: OccupancyGrid) -> Axes:
+    import matplotlib.pyplot as plt  # imported lazily so the library never picks a backend
+
+    rows, cols = grid.shape
+    scale = 9.0 / max(rows, cols)
+    _, ax = plt.subplots(figsize=(max(cols * scale, 4.0), max(rows * scale, 3.0) + 0.8))
+    return ax
+
+
+def _draw_path(ax: Axes, path: list[Cell]) -> Line2D | None:
+    if not path:
+        return None
+    rows, cols = zip(*path, strict=True)
+    # Plot x = column, y = row: imshow puts cell (r, c) at pixel centre (c, r).
+    (line,) = ax.plot(cols, rows, color=COLORS["path"], linewidth=2.5, solid_capstyle="round")
+    return line
+
+
+def _draw_endpoints(ax: Axes, start: Cell, goal: Cell) -> None:
+    ring = {"markeredgecolor": "white", "markeredgewidth": 1.5, "linestyle": "none", "zorder": 5}
+    ax.plot(start[1], start[0], marker="o", markersize=10, color=COLORS["start"], **ring)
+    ax.plot(goal[1], goal[0], marker="*", markersize=16, color=COLORS["goal"], **ring)
+
+
+def _style_axes(ax: Axes, title: str) -> None:
+    ax.set_title(title, color=COLORS["text"], fontsize=11, loc="left")
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for spine in ax.spines.values():
+        spine.set_color("#c4c4c4")
+
+
+def _add_legend(ax: Axes, *, with_search_layers: bool) -> None:
+    def square(name: str, label: str) -> Patch:
+        return Patch(facecolor=COLORS[name], edgecolor="#c4c4c4", label=label)
+
+    def marker(name: str, symbol: str, label: str, size: float) -> Line2D:
+        return Line2D(
+            [],
+            [],
+            marker=symbol,
+            color=COLORS[name],
+            markersize=size,
+            linestyle="none",
+            label=label,
+        )
+
+    handles: list[Patch | Line2D] = [square("obstacle", "obstacle")]
+    if with_search_layers:
+        handles += [square("explored", "explored"), square("open", "open set")]
+    handles += [
+        Line2D([], [], color=COLORS["path"], linewidth=2.5, label="path"),
+        marker("start", "o", "start", 8),
+        marker("goal", "*", "goal", 12),
+    ]
+    ax.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.0),
+        ncol=len(handles),
+        frameon=False,
+        fontsize=9,
+        handlelength=1.2,
+        columnspacing=1.2,
+    )
+
+
+# --- animation ----------------------------------------------------------------
+
+
+def trace_frames(trace: SearchTrace, max_frames: int = 150) -> Iterator[Frame]:
+    """Yield the search state at evenly spaced steps, ending with the final state.
+
+    Long searches are subsampled so an animation has at most ``max_frames``
+    frames. The sets are built incrementally, so this is linear in the trace
+    length rather than recomputing the open set for every frame.
+    """
+    if max_frames < 1:
+        raise ValueError(f"max_frames must be >= 1, got {max_frames}")
+    total = len(trace.expanded)
+    stride = max(1, math.ceil(total / max_frames))
+    explored: set[Cell] = set()
+    discovered: set[Cell] = {trace.expanded[0]} if trace.expanded else set()
+
+    yield Frame(0, frozenset(), frozenset(discovered))
+    for step in range(1, total + 1):
+        explored.add(trace.expanded[step - 1])
+        discovered.update(trace.discovered[step - 1])
+        if step % stride == 0 or step == total:
+            yield Frame(step, frozenset(explored), frozenset(discovered - explored))
+
+
+def animate_search(
+    grid: OccupancyGrid,
+    result: SearchResult,
+    start: Cell,
+    goal: Cell,
+    *,
+    interval_ms: int = 60,
+    max_frames: int = 150,
+    hold_frames: int = 25,
+    ax: Axes | None = None,
+) -> FuncAnimation:
+    """Animate the search step by step, then show the path.
+
+    Save with ``anim.save("search.gif", writer="pillow")`` or show with ``plt.show()``.
+
+    Args:
+        grid: The map that was searched.
+        result: A result recorded with ``record_trace=True``.
+        start: Start cell.
+        goal: Goal cell.
+        interval_ms: Delay between frames.
+        max_frames: Upper bound on search frames (long searches are subsampled).
+        hold_frames: Extra frames that hold the final picture at the end.
+        ax: Axes to draw on; a new figure is created if omitted.
+
+    Raises:
+        ValueError: If ``result`` has no trace.
+    """
+    if result.trace is None:
+        raise ValueError("animate_search needs a result planned with record_trace=True")
+    frames = list(trace_frames(result.trace, max_frames))
+    frames += [frames[-1]] * hold_frames
+
+    ax = ax if ax is not None else _new_axes(grid)
+    image = ax.imshow(render_layers(grid), origin="upper", interpolation="nearest")
+    path_line = _draw_path(ax, result.path)
+    if path_line is not None:
+        path_line.set_visible(False)
+    _draw_endpoints(ax, start, goal)
+    _style_axes(ax, "")
+    _add_legend(ax, with_search_layers=True)
+    total = len(result.trace.expanded)
+
+    def update(index: int) -> list:
+        frame = frames[index]
+        image.set_data(render_layers(grid, frame.explored, frame.open_set))
+        done = frame.step == total
+        if path_line is not None:
+            path_line.set_visible(done)
+        ax.set_title(
+            summarize(result) if done else f"expanded {frame.step} / {total}",
+            color=COLORS["text"],
+            fontsize=11,
+            loc="left",
+        )
+        return [image] if path_line is None else [image, path_line]
+
+    return FuncAnimation(ax.figure, update, frames=len(frames), interval=interval_ms, blit=False)

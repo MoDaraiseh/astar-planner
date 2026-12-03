@@ -205,6 +205,39 @@ def greedy_best_first(
     )
 
 
+ALGORITHMS: tuple[str, ...] = ("astar", "dijkstra", "greedy")
+"""Names accepted by :func:`plan`."""
+
+
+def plan(
+    algorithm: str,
+    grid: OccupancyGrid,
+    start: Cell,
+    goal: Cell,
+    *,
+    heuristic: Heuristic | None = None,
+    connectivity: Connectivity = Connectivity.EIGHT,
+    weight: float = 1.0,
+    record_trace: bool = False,
+) -> SearchResult:
+    """Run a planner chosen by name: ``"astar"``, ``"dijkstra"`` or ``"greedy"``.
+
+    Convenient for CLIs and benchmarks. ``heuristic`` is ignored by Dijkstra
+    (it uses no heuristic), and ``weight`` only applies to A*.
+
+    Raises:
+        ValueError: If ``algorithm`` is unknown.
+    """
+    common = {"connectivity": connectivity, "record_trace": record_trace}
+    if algorithm == "astar":
+        return astar(grid, start, goal, heuristic=heuristic, weight=weight, **common)
+    if algorithm == "dijkstra":
+        return dijkstra(grid, start, goal, **common)
+    if algorithm == "greedy":
+        return greedy_best_first(grid, start, goal, heuristic=heuristic, **common)
+    raise ValueError(f"unknown algorithm {algorithm!r}; choose from {ALGORITHMS}")
+
+
 # --- engine -------------------------------------------------------------------
 
 
