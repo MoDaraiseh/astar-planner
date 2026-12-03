@@ -1,0 +1,91 @@
+"""Obstacle inflation: plan for a round robot as if it were a point.
+
+A grid planner treats the robot as a point at a cell centre. A real robot of
+radius ``r`` collides wherever its body would overlap an obstacle. Inflation
+grows every obstacle by ``r`` (the configuration-space trick): afterwards, a cell
+is free only if a robot centred there would touch nothing, so the point-robot
+planners can be used unchanged.
+
+Collision model:
+
+* Obstacles are whole cells (squares of side 1 cell), not points.
+* The robot is a disk centred on a cell centre.
+* A cell is blocked if the distance from its centre to the *nearest point* of
+  any obstacle square is **strictly less than** the radius (just touching is
+  allowed).
+
+For an obstacle offset by ``(dr, dc)`` cells, that nearest-point distance is
+``hypot(max(|dr| - 0.5, 0), max(|dc| - 0.5, 0))``. A consequence: any robot with
+radius <= 0.5 cells fits in a single free cell, so no inflation happens.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+from numpy.typing import NDArray
+
+from gridplan.grid import OccupancyGrid
+
+
+def inflate(
+    grid: OccupancyGrid, robot_radius: float, *, border_is_obstacle: bool = False
+) -> OccupancyGrid:
+    """Return a new grid with every obstacle grown by ``robot_radius``.
+
+    Args:
+        grid: The original map. It is not modified.
+        robot_radius: Robot radius in metres; converted to cells with
+            ``grid.resolution`` (metres per cell).
+        border_is_obstacle: Treat the area outside the map as an obstacle, so the
+            robot also keeps its distance from the map edge.
+
+    Returns:
+        The inflated grid, with the same ``resolution`` and ``origin``.
+
+    Raises:
+        ValueError: If ``robot_radius`` is negative.
+    """
+    if robot_radius < 0:
+        raise ValueError(f"robot_radius must be non-negative, got {robot_radius}")
+    footprint = inflation_footprint(robot_radius / grid.resolution)
+    occupied = _dilate(grid.occupied, footprint, pad_value=border_is_obstacle)
+    return OccupancyGrid(occupied, resolution=grid.resolution, origin=grid.origin)
+
+
+def inflation_footprint(radius_cells: float) -> NDArray[np.bool_]:
+    """Offsets from an obstacle that a robot of this radius (in cells) cannot occupy.
+
+    Returns a square boolean kernel of odd size, centred on the obstacle cell.
+    ``kernel[k + dr, k + dc]`` is True if a robot centred at offset ``(dr, dc)``
+    would overlap the obstacle (``k`` is the kernel's half-width).
+    """
+    if radius_cells < 0:
+        raise ValueError(f"radius_cells must be non-negative, got {radius_cells}")
+    half = math.ceil(radius_cells + 0.5)  # beyond this offset even the nearest edge is too far
+    offsets = np.arange(-half, half + 1)
+    d_row, d_col = np.meshgrid(offsets, offsets, indexing="ij")
+    gap_row = np.maximum(np.abs(d_row) - 0.5, 0.0)
+    gap_col = np.maximum(np.abs(d_col) - 0.5, 0.0)
+    footprint = np.hypot(gap_row, gap_col) < radius_cells
+    footprint[half, half] = True  # an obstacle always blocks its own cell
+    return footprint
+
+
+def _dilate(
+    occupied: NDArray[np.bool_], footprint: NDArray[np.bool_], *, pad_value: bool
+) -> NDArray[np.bool_]:
+    """Binary dilation: OR together copies of ``occupied`` shifted by each footprint offset.
+
+    Cost is O(cells x footprint offsets), fine for typical robot radii. (A
+    distance transform would be O(cells) regardless of radius, but needs scipy.)
+    """
+    half = footprint.shape[0] // 2
+    padded = np.pad(occupied, half, constant_values=pad_value)
+    rows, cols = occupied.shape
+    result = np.zeros_like(occupied)
+    for d_row, d_col in np.argwhere(footprint) - half:
+        # Cell (r, c) is blocked if there is an obstacle at (r + d_row, c + d_col).
+        result |= padded[half + d_row : half + d_row + rows, half + d_col : half + d_col + cols]
+    return result

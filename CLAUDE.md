@@ -26,6 +26,8 @@ python -m venv .venv                                         # once
 - `src/gridplan/search.py`: `best_first_search` engine, the `astar`, `dijkstra` and
   `greedy_best_first` planners, the `plan()` dispatcher, and `SearchResult`.
 - `src/gridplan/maps.py`: ASCII and PNG I/O, `random_grid`, `random_maze`, `corner_endpoints`.
+- `src/gridplan/inflation.py`: `inflate(grid, robot_radius_m)`; obstacle cells are squares,
+  blocked if a disk of that radius would overlap one (touching allowed). numpy only, no scipy.
 - `src/gridplan/viz.py`: `plot_result`, `animate_search`, `trace_frames`, `COLORS`.
 - `tests/conftest.py`: holds `reference_costs`, an independent Dijkstra used as ground
   truth. Do not replace it with `gridplan.search`.

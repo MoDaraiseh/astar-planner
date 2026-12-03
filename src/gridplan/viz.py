@@ -28,6 +28,7 @@ from gridplan.search import SearchResult, SearchTrace
 COLORS: dict[str, str] = {
     "free": "#ffffff",
     "obstacle": "#2b2b2b",
+    "inflation": "#a3a3a3",  # mid gray: blocked only by the robot's radius
     "explored": "#cce3fd",  # light blue: recedes, reads as "already covered"
     "open": "#f2a600",  # yellow: the frontier
     "path": "#1757ac",  # dark blue: the answer, strongest mark
@@ -53,10 +54,18 @@ def render_layers(
     grid: OccupancyGrid,
     explored: Collection[Cell] = (),
     open_set: Collection[Cell] = (),
+    inflated: OccupancyGrid | None = None,
 ) -> NDArray[np.floating]:
-    """Paint the cell layers into an RGB image of shape ``(rows, cols, 3)``."""
+    """Paint the cell layers into an RGB image of shape ``(rows, cols, 3)``.
+
+    If ``inflated`` is given, cells it blocks that ``grid`` does not are painted
+    as the inflation zone.
+    """
     image = np.empty((*grid.shape, 3))
     image[:] = mcolors.to_rgb(COLORS["free"])
+    if inflated is not None:
+        _check_same_shape(grid, inflated)
+        image[inflated.occupied & ~grid.occupied] = mcolors.to_rgb(COLORS["inflation"])
     image[grid.occupied] = mcolors.to_rgb(COLORS["obstacle"])
     _paint(image, explored, COLORS["explored"])
     _paint(image, open_set, COLORS["open"])
@@ -70,12 +79,18 @@ def _paint(image: NDArray[np.floating], cells: Collection[Cell], color: str) -> 
         image[list(rows), list(cols)] = mcolors.to_rgb(color)
 
 
+def _check_same_shape(grid: OccupancyGrid, inflated: OccupancyGrid) -> None:
+    if inflated.shape != grid.shape:
+        raise ValueError(f"inflated grid shape {inflated.shape} != grid shape {grid.shape}")
+
+
 def plot_result(
     grid: OccupancyGrid,
     result: SearchResult,
     start: Cell,
     goal: Cell,
     *,
+    inflated: OccupancyGrid | None = None,
     ax: Axes | None = None,
     title: str | None = None,
 ) -> Axes:
@@ -85,10 +100,12 @@ def plot_result(
     (``record_trace=True``); otherwise just the map and path are shown.
 
     Args:
-        grid: The map that was searched.
+        grid: The original map (real obstacles).
         result: The planner's result.
         start: Start cell, marked with a circle.
         goal: Goal cell, marked with a star.
+        inflated: The inflated map the planner actually searched, if any; the
+            extra blocked cells are drawn as the inflation zone.
         ax: Axes to draw on; a new figure is created if omitted.
         title: Plot title; defaults to a summary of the result.
 
@@ -97,11 +114,14 @@ def plot_result(
     """
     ax = ax if ax is not None else _new_axes(grid)
     explored, open_set = _final_sets(result.trace)
-    ax.imshow(render_layers(grid, explored, open_set), origin="upper", interpolation="nearest")
+    image = render_layers(grid, explored, open_set, inflated)
+    ax.imshow(image, origin="upper", interpolation="nearest")
     _draw_path(ax, result.path)
     _draw_endpoints(ax, start, goal)
     _style_axes(ax, title if title is not None else summarize(result))
-    _add_legend(ax, with_search_layers=result.trace is not None)
+    _add_legend(
+        ax, with_search_layers=result.trace is not None, with_inflation=inflated is not None
+    )
     return ax
 
 
@@ -151,7 +171,7 @@ def _style_axes(ax: Axes, title: str) -> None:
         spine.set_color("#c4c4c4")
 
 
-def _add_legend(ax: Axes, *, with_search_layers: bool) -> None:
+def _add_legend(ax: Axes, *, with_search_layers: bool, with_inflation: bool = False) -> None:
     def square(name: str, label: str) -> Patch:
         return Patch(facecolor=COLORS[name], edgecolor="#c4c4c4", label=label)
 
@@ -167,6 +187,8 @@ def _add_legend(ax: Axes, *, with_search_layers: bool) -> None:
         )
 
     handles: list[Patch | Line2D] = [square("obstacle", "obstacle")]
+    if with_inflation:
+        handles.append(square("inflation", "inflation"))
     if with_search_layers:
         handles += [square("explored", "explored"), square("open", "open set")]
     handles += [
@@ -220,6 +242,7 @@ def animate_search(
     interval_ms: int = 60,
     max_frames: int = 150,
     hold_frames: int = 25,
+    inflated: OccupancyGrid | None = None,
     ax: Axes | None = None,
 ) -> FuncAnimation:
     """Animate the search step by step, then show the path.
@@ -227,13 +250,14 @@ def animate_search(
     Save with ``anim.save("search.gif", writer="pillow")`` or show with ``plt.show()``.
 
     Args:
-        grid: The map that was searched.
+        grid: The original map (real obstacles).
         result: A result recorded with ``record_trace=True``.
         start: Start cell.
         goal: Goal cell.
         interval_ms: Delay between frames.
         max_frames: Upper bound on search frames (long searches are subsampled).
         hold_frames: Extra frames that hold the final picture at the end.
+        inflated: The inflated map the planner searched, if any (see :func:`plot_result`).
         ax: Axes to draw on; a new figure is created if omitted.
 
     Raises:
@@ -245,18 +269,20 @@ def animate_search(
     frames += [frames[-1]] * hold_frames
 
     ax = ax if ax is not None else _new_axes(grid)
-    image = ax.imshow(render_layers(grid), origin="upper", interpolation="nearest")
+    image = ax.imshow(
+        render_layers(grid, inflated=inflated), origin="upper", interpolation="nearest"
+    )
     path_line = _draw_path(ax, result.path)
     if path_line is not None:
         path_line.set_visible(False)
     _draw_endpoints(ax, start, goal)
     _style_axes(ax, "")
-    _add_legend(ax, with_search_layers=True)
+    _add_legend(ax, with_search_layers=True, with_inflation=inflated is not None)
     total = len(result.trace.expanded)
 
     def update(index: int) -> list:
         frame = frames[index]
-        image.set_data(render_layers(grid, frame.explored, frame.open_set))
+        image.set_data(render_layers(grid, frame.explored, frame.open_set, inflated))
         done = frame.step == total
         if path_line is not None:
             path_line.set_visible(done)

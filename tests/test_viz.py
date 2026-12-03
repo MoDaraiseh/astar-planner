@@ -12,6 +12,7 @@ import pytest  # noqa: E402
 
 from conftest import grid_from_rows  # noqa: E402
 from gridplan.grid import OccupancyGrid  # noqa: E402
+from gridplan.inflation import inflate  # noqa: E402
 from gridplan.search import astar  # noqa: E402
 from gridplan.viz import (  # noqa: E402
     COLORS,
@@ -56,6 +57,19 @@ def test_render_layers_colors_each_layer():
     assert tuple(image[3, 5]) == rgb("free")
 
 
+def test_render_layers_paints_inflation_zone():
+    inflated = inflate(GRID, 1.0)
+    image = render_layers(GRID, inflated=inflated)
+    assert tuple(image[1, 2]) == rgb("obstacle")  # real obstacle stays dark
+    assert tuple(image[0, 2]) == rgb("inflation")  # blocked only by the radius
+    assert tuple(image[3, 5]) == rgb("free")
+
+
+def test_render_layers_rejects_mismatched_inflated_grid():
+    with pytest.raises(ValueError, match="shape"):
+        render_layers(GRID, inflated=OccupancyGrid.empty(2, 2))
+
+
 # --- plot_result --------------------------------------------------------------
 
 
@@ -69,6 +83,14 @@ def test_plot_result_draws_path_and_legend():
     labels = [text.get_text() for text in ax.get_legend().get_texts()]
     assert labels == ["obstacle", "explored", "open set", "path", "start", "goal"]
     assert ax.get_title(loc="left").startswith("cost ")
+
+
+def test_plot_result_with_inflation_adds_legend_entry():
+    inflated = inflate(GRID, 0.6)
+    result = astar(inflated, START, GOAL, record_trace=True)
+    ax = plot_result(GRID, result, START, GOAL, inflated=inflated)
+    labels = [text.get_text() for text in ax.get_legend().get_texts()]
+    assert labels[:2] == ["obstacle", "inflation"]
 
 
 def test_plot_result_without_trace_omits_search_layers():
@@ -143,8 +165,18 @@ def test_animate_search_requires_trace():
         ["--map", "maps/maze.txt", "--save", "{tmp}/maze.png"],
         ["--map", "maps/warehouse.png", "--conn", "4", "--save", "{tmp}/wh.png"],
         ["--random", "12x16", "--seed", "1", "--animate", "--save", "{tmp}/r.gif"],
+        [
+            "--map",
+            "maps/warehouse.png",
+            "--resolution",
+            "0.1",
+            "--robot-radius",
+            "0.25",
+            "--save",
+            "{tmp}/inflated.png",
+        ],
     ],
-    ids=["ascii", "png", "random-gif"],
+    ids=["ascii", "png", "random-gif", "inflated"],
 )
 def test_demo_script_runs(tmp_path, args):
     args = [a.format(tmp=tmp_path) for a in args]
@@ -159,3 +191,25 @@ def test_demo_script_runs(tmp_path, args):
     assert "status         success" in completed.stdout
     saved = Path(args[args.index("--save") + 1])
     assert saved.stat().st_size > 0
+
+
+def test_demo_reports_robot_too_large():
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "scripts/demo.py",
+            "--map",
+            "maps/warehouse.png",
+            "--resolution",
+            "0.1",
+            "--robot-radius",
+            "0.45",
+            "--no-show",
+        ],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert completed.returncode == 2
+    assert "robot is too large" in completed.stderr
