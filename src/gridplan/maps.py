@@ -139,6 +139,20 @@ def save_png(grid: OccupancyGrid, path: str | Path) -> None:
 # --- random generators ------------------------------------------------------
 
 
+def corner_endpoints(grid: OccupancyGrid) -> tuple[Cell, Cell]:
+    """Default start and goal: the first and last free cells in row-major order.
+
+    On most maps these are near the top-left and bottom-right corners.
+
+    Raises:
+        ValueError: If the grid has no free cell.
+    """
+    rows, cols = np.nonzero(~grid.occupied)
+    if rows.size == 0:
+        raise ValueError("grid has no free cells")
+    return (int(rows[0]), int(cols[0])), (int(rows[-1]), int(cols[-1]))
+
+
 def random_grid(
     shape: tuple[int, int],
     density: float,

@@ -1,0 +1,161 @@
+import subprocess
+import sys
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")  # headless: must happen before pyplot is imported
+
+import matplotlib.colors as mcolors  # noqa: E402
+import matplotlib.pyplot as plt  # noqa: E402
+import pytest  # noqa: E402
+
+from conftest import grid_from_rows  # noqa: E402
+from gridplan.grid import OccupancyGrid  # noqa: E402
+from gridplan.search import astar  # noqa: E402
+from gridplan.viz import (  # noqa: E402
+    COLORS,
+    animate_search,
+    plot_result,
+    render_layers,
+    summarize,
+    trace_frames,
+)
+
+REPO = Path(__file__).resolve().parents[1]
+GRID = grid_from_rows(
+    [
+        "......",
+        "..##..",
+        "..#...",
+        "......",
+    ]
+)
+START, GOAL = (0, 0), (3, 5)
+
+
+@pytest.fixture(autouse=True)
+def close_figures():
+    yield
+    plt.close("all")
+
+
+def rgb(name):
+    return pytest.approx(mcolors.to_rgb(COLORS[name]))
+
+
+# --- render_layers ------------------------------------------------------------
+
+
+def test_render_layers_colors_each_layer():
+    image = render_layers(GRID, explored=[(0, 0)], open_set=[(0, 1)])
+    assert image.shape == (4, 6, 3)
+    assert tuple(image[1, 2]) == rgb("obstacle")
+    assert tuple(image[0, 0]) == rgb("explored")
+    assert tuple(image[0, 1]) == rgb("open")
+    assert tuple(image[3, 5]) == rgb("free")
+
+
+# --- plot_result --------------------------------------------------------------
+
+
+def test_plot_result_draws_path_and_legend():
+    result = astar(GRID, START, GOAL, record_trace=True)
+    ax = plot_result(GRID, result, START, GOAL)
+    path_line = ax.lines[0]
+    rows, cols = zip(*result.path, strict=True)
+    assert list(path_line.get_xdata()) == list(cols)  # x is the column
+    assert list(path_line.get_ydata()) == list(rows)  # y is the row
+    labels = [text.get_text() for text in ax.get_legend().get_texts()]
+    assert labels == ["obstacle", "explored", "open set", "path", "start", "goal"]
+    assert ax.get_title(loc="left").startswith("cost ")
+
+
+def test_plot_result_without_trace_omits_search_layers():
+    result = astar(GRID, START, GOAL)
+    ax = plot_result(GRID, result, START, GOAL, title="custom")
+    labels = [text.get_text() for text in ax.get_legend().get_texts()]
+    assert "explored" not in labels
+    assert ax.get_title(loc="left") == "custom"
+
+
+def test_plot_result_for_failed_search():
+    grid = grid_from_rows([".#."])
+    result = astar(grid, (0, 0), (0, 2), record_trace=True)
+    ax = plot_result(grid, result, (0, 0), (0, 2))
+    assert len(ax.lines) == 2  # only the start and goal markers, no path
+    assert ax.get_title(loc="left").startswith("no_path")
+
+
+def test_summarize():
+    result = astar(OccupancyGrid.empty(1, 3), (0, 0), (0, 2))
+    assert summarize(result).startswith("cost 2.00 · 3 expanded")
+
+
+# --- animation ----------------------------------------------------------------
+
+
+def test_trace_frames_end_in_final_state():
+    result = astar(GRID, START, GOAL, record_trace=True)
+    frames = list(trace_frames(result.trace))
+    assert frames[0].step == 0
+    assert frames[0].open_set == {START}
+    assert frames[-1].step == result.nodes_expanded
+    assert frames[-1].explored == set(result.trace.expanded)
+    assert frames[-1].open_set == result.trace.open_set_after(result.nodes_expanded)
+
+
+def test_trace_frames_subsamples_long_searches():
+    grid = OccupancyGrid.empty(40, 40)
+    result = astar(grid, (0, 0), (39, 39), heuristic=lambda a, b: 0.0, record_trace=True)
+    assert result.nodes_expanded > 1000
+    frames = list(trace_frames(result.trace, max_frames=50))
+    assert len(frames) <= 51  # 50 + the initial frame
+    assert frames[-1].step == result.nodes_expanded
+
+
+def test_animation_frames_and_final_path(tmp_path):
+    result = astar(GRID, START, GOAL, record_trace=True)
+    anim = animate_search(GRID, result, START, GOAL, hold_frames=5)
+    expected = len(list(trace_frames(result.trace))) + 5
+    assert len(list(anim.new_saved_frame_seq())) == expected
+
+    path_line = plt.gcf().axes[0].lines[0]
+    assert not path_line.get_visible()  # hidden while the search runs
+    gif = tmp_path / "search.gif"
+    anim.save(gif, writer="pillow", fps=10)  # renders every frame
+    assert gif.stat().st_size > 0
+    assert path_line.get_visible()  # revealed on the final frame
+
+
+def test_animate_search_requires_trace():
+    result = astar(GRID, START, GOAL)
+    with pytest.raises(ValueError, match="record_trace"):
+        animate_search(GRID, result, START, GOAL)
+
+
+# --- demo script --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--map", "maps/maze.txt", "--save", "{tmp}/maze.png"],
+        ["--map", "maps/warehouse.png", "--conn", "4", "--save", "{tmp}/wh.png"],
+        ["--random", "12x16", "--seed", "1", "--animate", "--save", "{tmp}/r.gif"],
+    ],
+    ids=["ascii", "png", "random-gif"],
+)
+def test_demo_script_runs(tmp_path, args):
+    args = [a.format(tmp=tmp_path) for a in args]
+    completed = subprocess.run(
+        [sys.executable, "scripts/demo.py", *args, "--no-show"],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "status         success" in completed.stdout
+    saved = Path(args[args.index("--save") + 1])
+    assert saved.stat().st_size > 0
