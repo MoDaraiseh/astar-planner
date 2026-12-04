@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "gridplan"
+name = "astar-planner"  # the PyPI name; the import name is `gridplan`
 version = "0.2.0"
 description = "Path planning on occupancy grids for robotics: A*, Theta*, D* Lite, costs, 3D, ROS 2 and Nav2."
 readme = "README.md"

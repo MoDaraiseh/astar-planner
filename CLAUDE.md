@@ -74,8 +74,9 @@ python -m venv .venv                                         # once
 
 ## Conventions
 
-- `src/` layout; package is `gridplan`. Python >=3.10 (ROS 2 Humble), runtime deps numpy +
-  matplotlib only.
+- `src/` layout; installs as `astar-planner` (PyPI name), imports as `gridplan`. Python >=3.10
+  (ROS 2 Humble), runtime deps numpy + matplotlib only. Releases: bump the version in
+  pyproject.toml, update CHANGELOG.md, push a `vX.Y.Z` tag (`.github/workflows/release.yml`).
   The version lives in pyproject.toml only (`__version__` reads package metadata).
 - Coordinates are `(row, col)` tuples (`Cell`), or `(layer, row, col)` in 3D, matching numpy
   indexing. Never `(x, y)`; world x/y only appear in the ROS adapter. When plotting, x = col.

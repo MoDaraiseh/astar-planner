@@ -1,9 +1,22 @@
 # Changelog
 
-Notable changes, newest first. There are no tagged releases yet; the package
-version is in `pyproject.toml`.
+Notable changes, newest first. Releases are tagged `vX.Y.Z` and published as
+GitHub Releases; the package installs as `astar-planner` and imports as `gridplan`.
 
-## Unreleased: 0.2.0 (every planner everywhere)
+## 0.2.0 (2026-12-04)
+
+### Packaging
+
+- **Installs as `astar-planner`** (the repository's name; `gridplan` was taken on
+  PyPI by an unrelated project). The import name stays `gridplan`.
+- Python 3.10+ (for ROS 2 Humble).
+- Release workflow: a version tag builds the wheel and sdist, attaches them to the
+  GitHub Release, and publishes to PyPI via Trusted Publishing once enabled.
+- About 2–2.5× faster grid search (A* 19.6 → 9.0 ms, Dijkstra 46 → 19 ms on the
+  warehouse map), with identical paths and node counts.
+- Every deterministic benchmark number in the docs is recomputed by the tests.
+
+### Every planner everywhere
 
 - **Cost-aware Theta\* and D\* Lite.** Theta\* costs each straight segment by the
   cells it crosses; D\* Lite handles the directed costs (a move pays for the cell it
@@ -19,7 +32,7 @@ version is in `pyproject.toml`.
 - **Navigation sensing** also notices believed obstacles that are gone.
 - Planner helpers moved to `gridplan/_common.py` (no private cross-module imports).
 
-## Unreleased: 0.2.0 (robot readiness)
+### Robot readiness
 
 - **Exact endpoints.** Paths start and end at exactly the requested poses, and end
   with the goal's heading, instead of at the nearest cell centres. The extra hop to
@@ -37,7 +50,7 @@ version is in `pyproject.toml`.
   simulator with a TurtleBot3, gridplan as the only global planner, and checks the
   robot reaches the goal.
 
-## Unreleased: 0.2.0 (cleanup)
+### Cleanup
 
 - **Type checking.** mypy runs clean on `src/` and in CI. The search engine is now
   generic over the cell type, so `astar` on a 2D grid returns a `SearchResult` of 2D
@@ -61,7 +74,10 @@ version is in `pyproject.toml`.
   change, refreshing benchmark numbers, adding a planner, and changing the ROS/Nav2
   code.
 
-## 2026-12-04
+## 0.1.0 (2026-12-04)
+
+The first version, built milestone by milestone.
+
 
 - Cost-aware search: per-cell costs with a weight, proximity costs, cost-aware
   smoothing, `cost_weight` for the ROS node (uses Nav2's inflation gradient).
@@ -87,3 +103,6 @@ version is in `pyproject.toml`.
 - **ROS / Nav2** are verified in CI containers, including a full Nav2 run on the
   loopback simulator (Jazzy); not yet in Gazebo or on a real robot. The loopback
   simulator has no physics or sensor noise. Rotated map origins are rejected.
+- **PyPI.** The release workflow can publish `astar-planner` to PyPI, but that needs a
+  one-time Trusted Publisher setup on PyPI by the project owner (see
+  `.github/workflows/release.yml`); until then releases are on GitHub only.
