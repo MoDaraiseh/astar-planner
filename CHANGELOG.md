@@ -3,6 +3,22 @@
 Notable changes, newest first. There are no tagged releases yet; the package
 version is in `pyproject.toml`.
 
+## Unreleased: 0.2.0 (every planner everywhere)
+
+- **Cost-aware Theta\* and D\* Lite.** Theta\* costs each straight segment by the
+  cells it crosses; D\* Lite handles the directed costs (a move pays for the cell it
+  enters) and still matches a fresh optimal search after map changes.
+- **3D everywhere.** Theta\*, D\* Lite, inflation, obstacle distances, line of sight
+  and smoothing all work on `VoxelGrid`. The line traversal is dimension-generic and
+  includes every cell a segment touches, edge and corner cases included.
+- **Clearance along segments.** `inflate(..., along_segments=True)` (demo
+  `--strict-clearance`, node `strict_clearance`) guarantees the robot radius at every
+  point of a smoothed or Theta\* path, not only at cell centres.
+- **Live parameters.** `ros2 param set` on the node applies at once; invalid values are
+  rejected with the reason.
+- **Navigation sensing** also notices believed obstacles that are gone.
+- Planner helpers moved to `gridplan/_common.py` (no private cross-module imports).
+
 ## Unreleased: 0.2.0 (robot readiness)
 
 - **Exact endpoints.** Paths start and end at exactly the requested poses, and end
@@ -63,8 +79,8 @@ version is in `pyproject.toml`.
 
 ## Known limitations
 
-- **3D** supports A*, Dijkstra and Greedy only; Theta\*, D\* Lite, inflation and
-  smoothing are 2D-only.
+- **3D**: the `navigate()` simulator is 2D-only (every planner, inflation and
+  smoothing work in 3D).
 - **Performance.** Pure Python: D\* Lite expands fewer nodes than A*-from-scratch
   but is slower in wall-clock time at these map sizes, and cost-aware A* expands
   about 3× more nodes than plain A*.

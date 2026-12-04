@@ -15,7 +15,7 @@ import matplotlib
 
 from gridplan.grid import Connectivity
 from gridplan.grid3d import random_voxel_grid
-from gridplan.search import dijkstra, plan
+from gridplan.search import ALGORITHMS, dijkstra, plan
 
 
 def parse_shape(text: str) -> tuple[int, int, int]:
@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--density", type=float, default=0.12, help="obstacle probability")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--conn", type=int, choices=(6, 18, 26), default=26, help="connectivity")
-    parser.add_argument("--algo", choices=("astar", "dijkstra", "greedy"), default="astar")
+    parser.add_argument("--algo", choices=ALGORITHMS, default="astar")
     parser.add_argument("--save", type=Path, help="save the plot as .png")
     parser.add_argument("--no-show", action="store_true", help="do not open a window")
     args = parser.parse_args(argv)

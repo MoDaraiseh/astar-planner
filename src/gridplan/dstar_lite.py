@@ -33,18 +33,21 @@ import math
 import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from typing import Any, cast
 
 import numpy as np
 
 from gridplan._common import heap_key
 from gridplan.grid import (
-    SQRT2,
     Cell,
     Connectivity,
+    Node,
     OccupancyGrid,
     adjacent_cells,
     free_neighbors,
+    resolve_connectivity,
 )
+from gridplan.grid3d import VoxelGrid, adjacent_voxels, voxel_free_neighbors
 from gridplan.heuristics import Heuristic, default_heuristic
 from gridplan.search import SearchResult, SearchStatus, astar
 
@@ -67,11 +70,11 @@ class DStarLite:
 
     def __init__(
         self,
-        grid: OccupancyGrid,
-        start: Cell,
-        goal: Cell,
+        grid: OccupancyGrid | VoxelGrid,
+        start: Node,
+        goal: Node,
         *,
-        connectivity: Connectivity = Connectivity.EIGHT,
+        connectivity: Connectivity | None = None,
         heuristic: Heuristic | None = None,
     ) -> None:
         """Set up the planner on the robot's current knowledge of the map.
@@ -86,34 +89,46 @@ class DStarLite:
         Raises:
             ValueError: If ``start`` or ``goal`` is out of bounds.
         """
-        if len(grid.shape) != 2:
-            raise ValueError("D* Lite supports 2D grids only")
+        if len(grid.shape) not in (2, 3):
+            raise ValueError(f"D* Lite supports 2D and 3D grids, got shape {grid.shape}")
         for name, cell in (("start", start), ("goal", goal)):
-            if not grid.in_bounds(cell):
+            if not grid.in_bounds(cast(Any, cell)):
                 raise ValueError(f"{name} {cell} is outside the grid of shape {grid.shape}")
         self._occupied = np.array(grid.occupied, dtype=bool)  # our own mutable copy
-        self._resolution, self._origin = grid.resolution, grid.origin
+        self._resolution: float = grid.resolution
+        self._origin: Any = grid.origin  # (x, y) in 2D, (x, y, z) in 3D
         # Traversal costs (see OccupancyGrid.with_costs). Entering cell n costs
         # step * (1 + weight * costs[n]): moves are *directed*, which D* Lite handles
         # as long as every cost is charged to the cell being entered, as here.
-        self._costs = grid.costs if grid.is_cost_aware else None
-        self._cost_weight = grid.cost_weight if grid.is_cost_aware else 0.0
+        self._costs = getattr(grid, "costs", None) if grid.is_cost_aware else None
+        self._cost_weight = getattr(grid, "cost_weight", 0.0) if grid.is_cost_aware else 0.0
+        connectivity = resolve_connectivity(grid, connectivity)
         self._connectivity = connectivity
+        if len(grid.shape) == 2:  # the 2D move rule, shared with OccupancyGrid
+            self._free_moves: Any = free_neighbors
+            self._adjacent: Any = adjacent_cells
+            self._all_moves = Connectivity.EIGHT
+        else:  # the 3D move rule, shared with VoxelGrid
+            self._free_moves = voxel_free_neighbors
+            self._adjacent = adjacent_voxels
+            self._all_moves = Connectivity.TWENTY_SIX
         self._h = heuristic if heuristic is not None else default_heuristic(connectivity)
         self.start, self.goal = start, goal
         self._km = 0.0
-        self._g: dict[Cell, float] = {}
-        self._rhs: dict[Cell, float] = {goal: 0.0}
-        self._open: dict[Cell, Key] = {}  # cell -> its current key (heap may hold stale ones)
-        self._heap: list[tuple[Key, int, Cell]] = []
+        self._g: dict[Node, float] = {}
+        self._rhs: dict[Node, float] = {goal: 0.0}
+        self._open: dict[Node, Key] = {}  # cell -> its current key (heap may hold stale ones)
+        self._heap: list[tuple[Key, int, Node]] = []
         self._counter = itertools.count()
         self._push(goal)
 
     # --- public API ----------------------------------------------------------
 
     @property
-    def grid(self) -> OccupancyGrid:
-        """A snapshot of the planner's current map."""
+    def grid(self) -> Any:
+        """A snapshot of the planner's current map (an OccupancyGrid, or a VoxelGrid in 3D)."""
+        if self._occupied.ndim == 3:
+            return VoxelGrid(self._occupied, resolution=self._resolution, origin=self._origin)
         return OccupancyGrid(
             self._occupied,
             resolution=self._resolution,
@@ -139,15 +154,14 @@ class DStarLite:
             return _result(SearchStatus.NO_PATH, [], INF, expanded, t_start)
         return _result(SearchStatus.SUCCESS, self._extract_path(), cost, expanded, t_start)
 
-    def move_start(self, new_start: Cell) -> None:
+    def move_start(self, new_start: Node) -> None:
         """Tell the planner the robot has moved to ``new_start``."""
-        rows, cols = self._occupied.shape
-        if not (0 <= new_start[0] < rows and 0 <= new_start[1] < cols):
+        if not all(0 <= c < n for c, n in zip(new_start, self._occupied.shape, strict=True)):
             raise ValueError(f"start {new_start} is outside the grid")
         self._km += self._h(self.start, new_start)
         self.start = new_start
 
-    def update_cells(self, changes: Mapping[Cell, bool]) -> None:
+    def update_cells(self, changes: Mapping[Node, bool]) -> None:
         """Apply map changes (``cell -> occupied``) and mark affected cells inconsistent.
 
         Changing one cell can change the cost of moves *into* it, *out of* it, and
@@ -155,13 +169,13 @@ class DStarLite:
         at the cell itself or one of its neighbours, so those are the cells whose
         ``rhs`` is recomputed.
         """
-        affected: set[Cell] = set()
+        affected: set[Node] = set()
         for cell, occupied in changes.items():
             if self._occupied[cell] == occupied:
                 continue
             self._occupied[cell] = occupied
             affected.add(cell)
-            affected.update(adjacent_cells(self._occupied.shape, cell, Connectivity.EIGHT))
+            affected.update(self._adjacent(self._occupied.shape, cell, self._all_moves))
         for cell in affected:
             self._update_vertex(cell)
 
@@ -190,7 +204,7 @@ class DStarLite:
                 self._raise(cell)
         return expanded
 
-    def _lower(self, cell: Cell) -> None:
+    def _lower(self, cell: Node) -> None:
         """Overconsistent cell: its cost went down. Settle it and offer it to neighbours.
 
         A neighbour can only get cheaper *through this cell*, so its rhs is
@@ -204,7 +218,7 @@ class DStarLite:
                     self._rhs[pred] = via
             self._requeue(pred)
 
-    def _raise(self, cell: Cell) -> None:
+    def _raise(self, cell: Node) -> None:
         """Underconsistent cell: its cost went up. Invalidate it and repair dependants.
 
         Only cells whose rhs came *through this cell* can be affected, so only
@@ -221,41 +235,47 @@ class DStarLite:
                 self._rhs[pred] = self._best_rhs(pred)
             self._requeue(pred)
 
-    def _update_vertex(self, cell: Cell) -> None:
+    def _update_vertex(self, cell: Node) -> None:
         """Recompute rhs from scratch and fix the cell's place in the queue."""
         if cell != self.goal:
             self._rhs[cell] = self._best_rhs(cell)
         self._requeue(cell)
 
-    def _best_rhs(self, cell: Cell) -> float:
+    def _best_rhs(self, cell: Node) -> float:
         return min((step + self._g_of(nbr) for nbr, step in self._successors(cell)), default=INF)
 
-    def _requeue(self, cell: Cell) -> None:
+    def _requeue(self, cell: Node) -> None:
         """Queue the cell if it is inconsistent, with an up-to-date key; else dequeue it."""
         self._open.pop(cell, None)
         if self._g_of(cell) != self._rhs_of(cell):
             self._push(cell)
 
-    def _move_cost(self, a: Cell, b: Cell) -> float:
-        """Cost of the single move a -> b on the current map (INF if illegal)."""
+    def _move_cost(self, a: Node, b: Node) -> float:
+        """Cost of the single move a -> b on the current map (INF if illegal).
+
+        A move along several axes needs every partial step to be free (in 2D: both
+        cells beside a diagonal), the same corner rule as the grids.
+        """
         if self._occupied[a] or self._occupied[b]:
             return INF
-        d_row, d_col = b[0] - a[0], b[1] - a[1]
-        if d_row and d_col:  # diagonal: both flanking cells must be free
-            if self._connectivity is Connectivity.FOUR:
-                return INF
-            if self._occupied[a[0] + d_row, a[1]] or self._occupied[a[0], a[1] + d_col]:
-                return INF
-            return self._entering(b, SQRT2)
-        return self._entering(b, 1.0)
+        delta = [y - x for x, y in zip(a, b, strict=True)]
+        axes = [i for i, d in enumerate(delta) if d]
+        if len(axes) > self._connectivity.max_axes:
+            return INF
+        for size in range(1, len(axes)):
+            for subset in itertools.combinations(axes, size):
+                partial = tuple(x + delta[i] if i in subset else x for i, x in enumerate(a))
+                if self._occupied[partial]:
+                    return INF
+        return self._entering(b, math.sqrt(len(axes)))
 
-    def _entering(self, cell: Cell, step: float) -> float:
+    def _entering(self, cell: Node, step: float) -> float:
         """Cost of a move of length ``step`` that enters ``cell``."""
         if self._costs is None:
             return step
         return step * (1.0 + self._cost_weight * float(self._costs[cell]))
 
-    def _key(self, cell: Cell) -> Key:
+    def _key(self, cell: Node) -> Key:
         """Priority ``(min(g, rhs) + h(start, cell) + km, min(g, rhs))``, rounded.
 
         Rounding matters for correctness, not just speed. With exact arithmetic,
@@ -268,20 +288,22 @@ class DStarLite:
         best = min(self._g_of(cell), self._rhs_of(cell))
         return (heap_key(best + self._h(self.start, cell) + self._km), heap_key(best))
 
-    def _successors(self, cell: Cell) -> Iterator[tuple[Cell, float]]:
+    def _successors(self, cell: Node) -> Iterator[tuple[Node, float]]:
         if self._occupied[cell]:
             return iter(())  # an obstacle has no way out
-        moves = free_neighbors(self._occupied, cell, self._connectivity)
+        moves: Iterator[tuple[Node, float]] = self._free_moves(
+            self._occupied, cell, self._connectivity
+        )
         if self._costs is None:
             return moves
         return ((nbr, self._entering(nbr, step)) for nbr, step in moves)
 
-    def _predecessors(self, cell: Cell) -> Iterator[Cell]:
+    def _predecessors(self, cell: Node) -> Iterator[Node]:
         # Moves are symmetric, so any cell that could move into `cell` is adjacent
         # to it. Including blocked ones is harmless: their rhs is simply INF.
-        return adjacent_cells(self._occupied.shape, cell, self._connectivity)
+        return self._adjacent(self._occupied.shape, cell, self._connectivity)  # type: ignore[no-any-return]
 
-    def _extract_path(self) -> list[Cell]:
+    def _extract_path(self) -> list[Node]:
         """Follow the cheapest successor from the start until the goal."""
         path = [self.start]
         cell = self.start
@@ -300,13 +322,13 @@ class DStarLite:
 
     # --- bookkeeping ---------------------------------------------------------
 
-    def _g_of(self, cell: Cell) -> float:
+    def _g_of(self, cell: Node) -> float:
         return self._g.get(cell, INF)
 
-    def _rhs_of(self, cell: Cell) -> float:
+    def _rhs_of(self, cell: Node) -> float:
         return self._rhs.get(cell, INF)
 
-    def _push(self, cell: Cell) -> None:
+    def _push(self, cell: Node) -> None:
         key = self._key(cell)
         self._open[cell] = key
         heapq.heappush(self._heap, (key, next(self._counter), cell))
@@ -322,7 +344,7 @@ class DStarLite:
         self._drop_stale()
         return self._heap[0][0] if self._heap else (INF, INF)
 
-    def _pop(self) -> tuple[Key, Cell]:
+    def _pop(self) -> tuple[Key, Node]:
         self._drop_stale()
         key, _, cell = heapq.heappop(self._heap)
         del self._open[cell]
@@ -330,7 +352,7 @@ class DStarLite:
 
 
 def _result(
-    status: SearchStatus, path: list[Cell], cost: float, expanded: int, t_start: float
+    status: SearchStatus, path: list[Node], cost: float, expanded: int, t_start: float
 ) -> SearchResult:
     return SearchResult(status, path, cost, expanded, time.perf_counter() - t_start)
 
@@ -387,6 +409,8 @@ def navigate(
         connectivity: Allowed moves.
         known: Initial map knowledge; must have the same shape as ``true_grid``.
     """
+    if len(true_grid.shape) != 2:
+        raise ValueError("navigate() simulates a 2D robot; use DStarLite directly in 3D")
     if planner not in ("dstar", "astar"):
         raise ValueError(f"planner must be 'dstar' or 'astar', got {planner!r}")
     known_arr = np.zeros(true_grid.shape, dtype=bool) if known is None else known.occupied.copy()
@@ -457,6 +481,6 @@ def _replan(
     connectivity: Connectivity,
 ) -> SearchResult[Cell]:
     if dstar is not None:
-        dstar.update_cells(changes)
-        return dstar.plan()
+        dstar.update_cells(cast(Mapping[Node, bool], changes))
+        return cast("SearchResult[Cell]", dstar.plan())
     return astar(known, position, goal, connectivity=connectivity)

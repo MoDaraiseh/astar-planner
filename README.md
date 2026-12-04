@@ -22,7 +22,7 @@ on numpy and matplotlib, built as a learning project with every claim tested.
 | Any-angle | Line-of-sight path smoothing; Theta\* | [Guide](docs/GUIDE.md#theta-any-angle-planning) |
 | Robot size and safety | Obstacle inflation by robot radius; cost-aware search that keeps clearance from obstacles | [Guide](docs/GUIDE.md#robot-radius-obstacle-inflation) |
 | Unknown maps | D\* Lite incremental replanning and a sensor-range navigation simulator | [Guide](docs/GUIDE.md#d-lite-replanning-in-an-unknown-map) |
-| 3D | Voxel grids with 6/18/26-connectivity | [Guide](docs/GUIDE.md#3d-voxel-grids) |
+| 3D | Voxel grids with 6/18/26-connectivity; every planner, inflation and smoothing work in 3D | [Guide](docs/GUIDE.md#3d-voxel-grids) |
 | ROS 2 / Nav2 | `OccupancyGrid` → `Path` conversions, a planner node, and a C++ Nav2 global-planner plugin | [ROS2](docs/ROS2.md) |
 | Tools | ASCII/PNG/random maps, plots and GIF animation, a benchmark | [Guide](docs/GUIDE.md#command-line-demos), [Benchmarks](docs/BENCHMARKS.md) |
 

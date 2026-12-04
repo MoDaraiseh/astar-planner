@@ -53,7 +53,8 @@ python -m venv .venv                                         # once
   mutable map; cost-aware with costs charged to the cell entered) and `navigate()`
   (sensor-range exploration with D* Lite or A*; senses obstacles appearing and disappearing).
 - `src/gridplan/grid3d.py`: `VoxelGrid` (cells `(layer, row, col)`, SIX/EIGHTEEN/TWENTY_SIX,
-  generalized no-corner-cutting), `random_voxel_grid`. A*/Dijkstra/Greedy only.
+  generalized no-corner-cutting), `random_voxel_grid`, `voxel_free_neighbors`. Every planner,
+  inflation, line of sight and smoothing are dimension-generic; only `navigate()` is 2D-only.
 - `src/gridplan/ros.py`: ROS conversions (data row-major, y up: row = y, col = x; origin = outer
   corner of cell (0,0)). Message types imported lazily, never at module import.
 - `src/gridplan/ros_node.py`: `PlannerCore` and `settings_from_parameters` (all logic, no rclpy,
