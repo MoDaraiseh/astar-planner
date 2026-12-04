@@ -2,15 +2,21 @@
 
 Starts, as separate processes:
 
-* the gridplan node, planning on Nav2's costmap (/global_costmap/costmap,
-  occupied_threshold 99 = Nav2's "inscribed" cost),
+* the gridplan node, with its map subscription pointed at a topic nobody
+  publishes: the only map it gets is the costmap the plugin sends with each
+  PlanOnMap request (occupied_threshold 99 = Nav2's "inscribed" cost),
 * a static map -> base_link transform,
 * Nav2's planner_server with only the gridplan plugin (see nav2_params.yaml),
 * a lifecycle manager that configures and activates the planner_server.
 
 Then publishes a 3 m x 2 m map with a wall and a 0.6 m door, and sends
-ComputePathToPose actions: one through the door (must succeed and pass through the
-door) and one into the wall (must fail with an error code).
+ComputePathToPose actions:
+
+1. through the door: must succeed, pass through the door, and start and end at
+   exactly the requested poses;
+2. into the wall: must fail;
+3. after a new map closes the door: must fail too, which proves gridplan plans on
+   Nav2's *current* costmap rather than a stale copy.
 
 Run inside a sourced ROS 2 Jazzy environment with the plugin built:
     source install/setup.bash
@@ -40,7 +46,7 @@ WALL_ROW = 20  # wall at y = 1.0 m ...
 DOOR = range(24, 36)  # ... with a door from x = 1.2 m to 1.8 m
 
 
-def make_map() -> OccupancyGrid:
+def make_map(door_open: bool = True) -> OccupancyGrid:
     msg = OccupancyGrid()
     msg.header.frame_id = "map"
     msg.info.resolution = RESOLUTION
@@ -48,7 +54,7 @@ def make_map() -> OccupancyGrid:
     msg.info.origin.orientation.w = 1.0
     data = [0] * (WIDTH * HEIGHT)
     for x in range(WIDTH):
-        if x not in DOOR:
+        if x not in DOOR or not door_open:
             data[x + WALL_ROW * WIDTH] = 100  # row-major, y up
     msg.data = data
     return msg
@@ -72,7 +78,7 @@ def start_processes() -> list[subprocess.Popen]:
             gridplan,
             "--ros-args",
             "-p",
-            "map_topic:=/global_costmap/costmap",
+            "map_topic:=/nobody_publishes_this",
             "-p",
             "occupied_threshold:=99",
         ],
@@ -98,6 +104,11 @@ def start_processes() -> list[subprocess.Popen]:
         ],
     ]
     return [subprocess.Popen(cmd, env=os.environ.copy()) for cmd in commands]
+
+
+def error_code(result) -> object:
+    """The result's error code; Humble's ComputePathToPose result may not have one."""
+    return getattr(result, "error_code", "n/a (Humble)")
 
 
 def plan(node, client: ActionClient, start: PoseStamped, goal: PoseStamped):
@@ -139,13 +150,14 @@ def main() -> int:
             if result.path.poses:
                 break
             time.sleep(1.0)
-        assert result is not None and result.path.poses, f"no path: error {result.error_code}"
+        assert result is not None and result.path.poses, f"no path: {error_code(result)}"
 
         poses = [(p.pose.position.x, p.pose.position.y) for p in result.path.poses]
         print(f"path with {len(poses)} poses: {poses[0]} -> {poses[-1]}")
         assert result.path.header.frame_id == "map"
-        assert abs(poses[0][0] - 0.5) < 0.05 and abs(poses[0][1] - 0.3) < 0.05
-        assert abs(poses[-1][0] - 2.5) < 0.05 and abs(poses[-1][1] - 1.7) < 0.05
+        # Exact endpoints, not the nearest cell centres (which are 0.025 m away).
+        assert abs(poses[0][0] - 0.5) < 1e-6 and abs(poses[0][1] - 0.3) < 1e-6, poses[0]
+        assert abs(poses[-1][0] - 2.5) < 1e-6 and abs(poses[-1][1] - 1.7) < 1e-6, poses[-1]
         wall_y = (WALL_ROW + 0.5) * RESOLUTION
         crossings = [
             xa + (wall_y - ya) * (xb - xa) / (yb - ya)
@@ -158,8 +170,19 @@ def main() -> int:
 
         blocked = plan(node, client, start, pose(0.5, wall_y))  # goal inside the wall
         assert not blocked.path.poses, "expected no path to a goal inside the wall"
-        assert blocked.error_code != 0
-        print(f"goal in wall rejected with error code {blocked.error_code}")
+        assert error_code(blocked) != 0
+        print(f"goal in wall rejected ({error_code(blocked)})")
+
+        # Close the door. Once Nav2's costmap has the new map, planning must fail.
+        map_pub.publish(make_map(door_open=False))
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            result = plan(node, client, start, goal)
+            if not result.path.poses:
+                break
+            time.sleep(0.5)
+        assert not result.path.poses, "still planning through a closed door: stale map"
+        print("door closed in the live costmap -> no path: gridplan used the current costmap")
         print("Nav2 end-to-end test passed")
         return 0
     finally:

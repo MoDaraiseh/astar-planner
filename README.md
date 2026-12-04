@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/MoDaraiseh/astar-planner/actions/workflows/ci.yml/badge.svg)](https://github.com/MoDaraiseh/astar-planner/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)
 ![Typed](https://img.shields.io/badge/types-mypy-blue.svg)
 
 Path planning on occupancy grids, the kind a mobile robot or rover builds from its
@@ -28,7 +28,7 @@ on numpy and matplotlib, built as a learning project with every claim tested.
 
 ## Quickstart
 
-Requires Python 3.11+.
+Requires Python 3.10+.
 
 ```powershell
 git clone https://github.com/MoDaraiseh/astar-planner.git
@@ -56,9 +56,10 @@ print(round(path_cost(waypoints), 2))  # 57.4
 | Piece | State | How it is verified |
 |---|---|---|
 | Planners, heuristics, inflation, costs, smoothing, 3D | Working | ~1,500 tests: properties against independent references on seeded random maps, brute-force checks, mutation checks |
-| ROS 2 conversions and node | Working in CI | Real ROS 2 Jazzy messages and the node end to end, in the `ros:jazzy` container |
-| Nav2 plugin | Working in CI | Built with colcon; a real Nav2 `planner_server` plans through it |
-| On a robot or simulator | Not yet tried | — |
+| ROS 2 conversions and node | Working in CI | Real messages, TF and the node end to end, on ROS 2 Humble and Jazzy |
+| Nav2 plugin | Working in CI | Built for Humble and Jazzy; a real Nav2 `planner_server` plans through it on its live costmap |
+| Full navigation in simulation | Working in CI | Nav2's loopback simulator drives a TurtleBot3 to a goal on gridplan's paths (Jazzy) |
+| Gazebo / real robot | Not yet tried | — |
 
 Known gaps are listed in [CHANGELOG.md](CHANGELOG.md#known-limitations).
 
@@ -85,15 +86,15 @@ re-running A* from scratch.
 .venv\Scripts\python -m mypy
 ```
 
-CI runs all of this on Python 3.11–3.14 (Ubuntu) and 3.14 (Windows), plus the ROS 2
-and Nav2 jobs. Every Python example in this README and in `docs/` is executed by
+CI runs all of this on Python 3.10–3.14 (Ubuntu) and 3.14 (Windows), plus the ROS 2,
+Nav2 and simulation jobs. Every Python example in this README and in `docs/` is executed by
 the test suite, so the numbers above stay true.
 
 ```
 src/gridplan/       the library: grid, heuristics, search, theta_star, dstar_lite,
                     grid3d, inflation, smoothing, maps, viz, ros, ros_node
 scripts/            demo.py, demo3d.py, replan_demo.py, benchmark.py, generate_maps.py
-ros2/               the C++ Nav2 plugin (ament_cmake package) and its end-to-end test
+ros2/               gridplan_msgs (PlanOnMap service) and the C++ Nav2 plugin, with its tests
 maps/               sample maps;  docs/  guides and images;  tests/  the test suite
 ```
 

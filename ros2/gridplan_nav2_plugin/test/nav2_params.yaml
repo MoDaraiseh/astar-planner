@@ -6,7 +6,7 @@ planner_server:
     planner_plugins: ["GridPlan"]
     GridPlan:
       plugin: "gridplan_nav2_plugin::GridplanPlanner"
-      service_name: "/gridplan/get_plan"
+      service_name: "/gridplan/plan_on_map"
       timeout: 5.0
 
 global_costmap:
