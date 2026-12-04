@@ -151,6 +151,15 @@ class OccupancyGrid:
                 raise ValueError("costs must be finite and within [0, 1]")
             costs.flags.writeable = False
             object.__setattr__(self, "costs", costs)
+        # Fast neighbor lookup (a performance detail, not part of the API): a flat list
+        # of "free" flags with a one-cell blocked border, so a move is one list index
+        # and no bounds check. Python list indexing is far faster than numpy scalars.
+        rows, cols = array.shape
+        width = cols + 2
+        free_flat = np.pad(~array, 1, constant_values=False).ravel().tolist()
+        object.__setattr__(self, "_free_flat", free_flat)
+        object.__setattr__(self, "_flat_width", width)
+        object.__setattr__(self, "_move_tables", _flat_move_tables(width))
 
     @property
     def is_cost_aware(self) -> bool:
@@ -225,15 +234,41 @@ class OccupancyGrid:
             ``(neighbor, step_cost)`` pairs in a fixed, deterministic order.
         """
         check_connectivity(connectivity, 2)
-        moves = free_neighbors(self.occupied, cell, connectivity)
+        moves = self._fast_neighbors(cell, connectivity)
         if not self.is_cost_aware:
-            return moves
-        return self._weighted(moves)
+            return iter(moves)
+        return self._weighted(iter(moves))
+
+    def _fast_neighbors(self, cell: Cell, connectivity: Connectivity) -> list[tuple[Cell, float]]:
+        """Same moves, order and corner rule as :func:`free_neighbors`, via the flat table."""
+        free: list[bool] = self._free_flat  # type: ignore[attr-defined]
+        row, col = cell
+        base = (row + 1) * self._flat_width + col + 1  # type: ignore[attr-defined]
+        found = []
+        for d_row, d_col, delta, cost, side_a, side_b in self._move_tables[connectivity]:  # type: ignore[attr-defined]
+            if free[base + delta] and (
+                side_a == 0 or (free[base + side_a] and free[base + side_b])
+            ):
+                found.append(((row + d_row, col + d_col), cost))
+        return found
 
     def _weighted(self, moves: Iterator[tuple[Cell, float]]) -> Iterator[tuple[Cell, float]]:
         assert self.costs is not None
         for neighbor, step in moves:
             yield neighbor, step * (1.0 + self.cost_weight * float(self.costs[neighbor]))
+
+
+def _flat_move_tables(
+    width: int,
+) -> dict[Connectivity, list[tuple[int, int, int, float, int, int]]]:
+    """Per connectivity: ``(d_row, d_col, flat_delta, cost, side_a, side_b)`` for each move.
+
+    ``side_a`` and ``side_b`` are the flat offsets of the two cells beside a diagonal
+    (0 for straight moves). The order matches :func:`free_neighbors` exactly.
+    """
+    straight = [(dr, dc, dr * width + dc, 1.0, 0, 0) for dr, dc in _ORTHOGONAL_STEPS]
+    diagonal = [(dr, dc, dr * width + dc, SQRT2, dr * width, dc) for dr, dc in _DIAGONAL_STEPS]
+    return {Connectivity.FOUR: straight, Connectivity.EIGHT: straight + diagonal}
 
 
 def free_neighbors(

@@ -119,3 +119,18 @@ def test_neighbor_order_is_deterministic():
     first = list(grid.neighbors((1, 1), Connectivity.EIGHT))
     second = list(grid.neighbors((1, 1), Connectivity.EIGHT))
     assert first == second
+
+
+@pytest.mark.parametrize("connectivity", [Connectivity.FOUR, Connectivity.EIGHT])
+@pytest.mark.parametrize("seed", range(8))
+def test_fast_neighbor_table_matches_the_reference_rule(seed, connectivity):
+    # OccupancyGrid.neighbors uses a precomputed flat table for speed; it must give
+    # exactly the moves, costs and order of free_neighbors, border cells included.
+    from conftest import random_test_grid
+    from gridplan.grid import free_neighbors
+
+    grid = random_test_grid(seed, shape=(9, 13), density=0.3)
+    for cell in np.ndindex(grid.shape):
+        assert list(grid.neighbors(cell, connectivity)) == list(
+            free_neighbors(grid.occupied, cell, connectivity)
+        ), cell

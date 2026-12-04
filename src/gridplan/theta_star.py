@@ -142,6 +142,8 @@ def _best_connection(
     grandparent = parent.get(cell)
     if grandparent is not None and line_of_sight(grid, grandparent, neighbor):
         via_grandparent = g_cost[grandparent] + segment_cost(grid, grandparent, neighbor)
-        if via_grandparent <= via_cell:
+        # Tolerance: on a plain grid the shortcut is never longer, but sqrt(2) rounding
+        # can make it look one ulp longer; classic Theta* takes it regardless.
+        if via_grandparent <= via_cell + 1e-9:
             return grandparent, via_grandparent
     return cell, via_cell

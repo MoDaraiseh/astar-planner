@@ -47,6 +47,8 @@ def supercover_cells(a: Node, b: Node) -> list[Node]:
         Cells in order from ``a`` to ``b`` (partial-step cells of a simultaneous
         crossing come just before the cell it leads into).
     """
+    if len(a) == 2:
+        return _supercover_2d(a, b)  # same cells, much faster: it runs in every LOS check
     dims = len(a)
     deltas = [abs(e - s) for s, e in zip(a, b, strict=True)]
     steps = [1 if e > s else -1 for s, e in zip(a, b, strict=True)]
@@ -67,6 +69,31 @@ def supercover_cells(a: Node, b: Node) -> list[Node]:
         # Invariant: never walk past the end. Guards against an infinite loop.
         assert all(c <= d for c, d in zip(crossed, deltas, strict=True)), "supercover overshot"
         cells.append(tuple(position))
+    return cells
+
+
+def _supercover_2d(a: Node, b: Node) -> list[Node]:
+    """The 2D special case of :func:`supercover_cells` (same output, no allocations)."""
+    (r, c), (r_end, c_end) = a, b
+    d_row, d_col = abs(r_end - r), abs(c_end - c)
+    step_r = 1 if r_end > r else -1
+    step_c = 1 if c_end > c else -1
+    rows_crossed = cols_crossed = 0
+    cells: list[Node] = [(r, c)]
+    while rows_crossed < d_row or cols_crossed < d_col:
+        to_row = (2 * rows_crossed + 1) * d_col
+        to_col = (2 * cols_crossed + 1) * d_row
+        if to_row == to_col:  # exactly through a corner: both side cells, then the diagonal
+            cells += [(r + step_r, c), (r, c + step_c)]
+            r, c = r + step_r, c + step_c
+            rows_crossed, cols_crossed = rows_crossed + 1, cols_crossed + 1
+        elif to_row < to_col:
+            r, rows_crossed = r + step_r, rows_crossed + 1
+        else:
+            c, cols_crossed = c + step_c, cols_crossed + 1
+        # Invariant: never walk past the end. Guards against an infinite loop.
+        assert rows_crossed <= d_row and cols_crossed <= d_col, "supercover overshot"
+        cells.append((r, c))
     return cells
 
 

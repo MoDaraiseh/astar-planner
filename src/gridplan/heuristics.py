@@ -39,7 +39,12 @@ Heuristic = Callable[[Node, Node], float]
 
 
 def _deltas(a: Node, b: Node) -> list[int]:
-    """Absolute per-axis differences between two cells of the same dimension."""
+    """Absolute per-axis differences between two cells of the same dimension.
+
+    The heuristics below compute 2D cells directly instead (they run once per
+    expansion or more, so the list here is measurable overhead); the 2D branches
+    give exactly the same values.
+    """
     return [abs(x - y) for x, y in zip(a, b, strict=True)]
 
 
@@ -48,11 +53,15 @@ def manhattan(a: Node, b: Node) -> float:
 
     Not admissible when diagonal moves are allowed.
     """
+    if len(a) == 2:
+        return float(abs(a[0] - b[0]) + abs(a[1] - b[1]))
     return float(sum(_deltas(a, b)))
 
 
 def euclidean(a: Node, b: Node) -> float:
     """Straight-line (L2) distance. Admissible for every connectivity, but loose."""
+    if len(a) == 2:
+        return math.hypot(abs(a[0] - b[0]), abs(a[1] - b[1]))
     return math.hypot(*_deltas(a, b))
 
 
@@ -64,11 +73,10 @@ def octile(a: Node, b: Node) -> float:
     (sqrt(3)), ``d2 - d3`` edge diagonals (sqrt(2)), then ``d1 - d2`` straight
     steps.
     """
-    deltas = _deltas(a, b)
-    if len(deltas) == 2:  # kept exactly as the original 2D formula
-        d_row, d_col = deltas
+    if len(a) == 2:  # kept exactly as the original 2D formula
+        d_row, d_col = abs(a[0] - b[0]), abs(a[1] - b[1])
         return (max(d_row, d_col) - min(d_row, d_col)) + SQRT2 * min(d_row, d_col)
-    d1, d2, d3 = sorted(deltas, reverse=True)
+    d1, d2, d3 = sorted(_deltas(a, b), reverse=True)
     return (d1 - d2) + SQRT2 * (d2 - d3) + SQRT3 * d3
 
 
@@ -78,6 +86,8 @@ def chebyshev(a: Node, b: Node) -> float:
     Admissible everywhere, but it underestimates diagonal moves, so it expands
     more nodes than octile does.
     """
+    if len(a) == 2:
+        return float(max(abs(a[0] - b[0]), abs(a[1] - b[1])))
     return float(max(_deltas(a, b)))
 
 

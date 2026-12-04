@@ -16,8 +16,10 @@ need to be plausible.
 3. Update the README "Benchmarks (excerpt)" table (warehouse rows) and the D* Lite
    sentence under it.
 4. Search for other quoted figures: `grep -rn "expanded\|× fewer\|% \(shorter\|longer\)" README.md docs CHANGELOG.md`.
-5. Run the `verify` skill. `tests/test_docs.py` re-checks every number that appears
-   in a `print(...)  # expected` line in the docs.
+5. Run the `verify` skill. `tests/test_benchmark_numbers.py` recomputes every
+   deterministic number in docs/BENCHMARKS.md, the README excerpt and the D* Lite
+   ratio claim, and `tests/test_docs.py` re-checks every `print(...)  # expected`
+   line. Runtimes are not checked: keep them from a real run.
 
 Never edit numbers by hand without re-running: every figure in the docs must come
 from a real run.
