@@ -43,6 +43,7 @@ python3 -m venv --system-site-packages .venv && .venv/bin/pip install -e .
 | `algorithm` | `astar` | `astar`, `dijkstra`, `greedy` or `theta` |
 | `connectivity` | `8` | 4 or 8 |
 | `robot_radius` | `0.0` | metres; obstacles are inflated by this much |
+| `strict_clearance` | `false` | keep `robot_radius` along straight segments too, not only at cell centres |
 | `smooth` | `true` | smooth the path (cost-aware when costs are on) |
 | `occupied_threshold` | `50` | map value (0–100) at or above which a cell is an obstacle |
 | `unknown_is_occupied` | `true` | treat unknown (-1) cells as obstacles |

@@ -13,10 +13,10 @@ no-corner-cutting rule of the grid planners.
 
 Guarantee: every point of the smoothed path lies in a cell that is free in the
 grid you pass in. To plan for a robot's size, smooth against the *inflated*
-grid (see :mod:`gridplan.inflation`). Note that inflation checks clearance at
-cell centres; a straight segment may pass up to ~0.71 cells (half a diagonal)
-from a centre, so add that much to the inflation radius if you need strict
-continuous clearance.
+grid (see :mod:`gridplan.inflation`). Plain inflation checks clearance at cell
+centres, and a straight segment can pass up to ~0.71 cells (half a diagonal) from
+a centre; inflate with ``along_segments=True`` to guarantee the clearance at
+every point of the smoothed path.
 """
 
 from __future__ import annotations

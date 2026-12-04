@@ -73,7 +73,7 @@ geometric length of any path.
 | `--heuristic {manhattan,euclidean,octile,chebyshev,zero}` | heuristic (warns if not admissible) |
 | `--conn {4,8}`, `--weight W` | connectivity, Weighted A* |
 | `--start ROW,COL`, `--goal ROW,COL` | override the map's endpoints |
-| `--resolution M`, `--robot-radius M`, `--inflate-border` | obstacle inflation |
+| `--resolution M`, `--robot-radius M`, `--inflate-border`, `--strict-clearance` | obstacle inflation |
 | `--cost-weight W`, `--cost-radius M` | cost-aware planning |
 | `--smooth` | smooth the path |
 | `--animate`, `--max-frames N`, `--save FILE` | animation; save as `.png` or `.gif` |
@@ -153,8 +153,9 @@ no more than the stretch of path it replaces.
 
 The gray halos show the costs; the path takes the outer aisle and the middle of each
 corridor. With ROS 2 or Nav2, set `cost_weight` on the gridplan node instead (see
-[ROS2.md](ROS2.md)). Theta\* and D\* Lite do not support costs yet and raise an
-error if given a cost-aware grid.
+[ROS2.md](ROS2.md)). Every planner supports costs: Theta\* costs each straight
+segment by the cells it crosses, and D\* Lite repairs plans on cost-aware grids
+too.
 
 ## Path smoothing
 
@@ -178,9 +179,12 @@ smoothed path is never longer, and every segment crosses only free cells. When a
 segment passes exactly through a cell corner, both cells beside the corner must be
 free, matching the planners' no-corner-cutting rule.
 
-For a robot with a radius, smooth against the **inflated** grid. Inflation checks
-clearance at cell centres, but a straight segment can pass up to about 0.71 cells
-from one; add that much to the radius if you need strict clearance everywhere.
+For a robot with a radius, smooth against the **inflated** grid. Plain inflation
+guarantees clearance at cell centres, but a straight segment can pass up to about
+0.71 cells from one. Inflate with `along_segments=True` (`--strict-clearance` in
+the demo, `strict_clearance` on the ROS node) to guarantee the radius at every
+point of the path. On the test maps, plain inflation let 13 of 19 smoothed paths
+come closer than the radius somewhere; with the option, none did.
 
 ![Smoothed path](images/open_field_smoothed.png)
 

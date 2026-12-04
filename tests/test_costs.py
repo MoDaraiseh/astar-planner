@@ -10,7 +10,13 @@ from gridplan.heuristics import ADMISSIBLE, HEURISTICS
 from gridplan.inflation import inflate, obstacle_distance, proximity_costs
 from gridplan.maps import corner_endpoints
 from gridplan.search import astar, dijkstra, path_cost
-from gridplan.smoothing import path_cells, segment_cost, smooth_path, weighted_path_cost
+from gridplan.smoothing import (
+    line_of_sight,
+    path_cells,
+    segment_cost,
+    smooth_path,
+    weighted_path_cost,
+)
 from gridplan.theta_star import theta_star
 
 # --- the cost model ---------------------------------------------------------------
@@ -227,16 +233,62 @@ def test_cost_aware_smoothing_keeps_clearance_that_plain_smoothing_loses():
     assert mean_clearance(aware) > mean_clearance(blind) + 1.5
 
 
-# --- planners that do not support costs yet -------------------------------------------
+# --- Theta* and D* Lite on cost-aware grids --------------------------------------------
 
 
-def test_theta_star_and_dstar_lite_reject_cost_grids():
-    grid = OccupancyGrid.empty(4, 4).with_costs(np.zeros((4, 4)), 1.0)
-    with pytest.raises(ValueError, match="cost-aware"):
-        theta_star(grid, (0, 0), (3, 3))
-    with pytest.raises(ValueError, match="cost-aware"):
-        DStarLite(grid, (0, 0), (3, 3))
-    # weight 0 is a plain grid, so both still work
-    plain = OccupancyGrid.empty(4, 4).with_costs(np.zeros((4, 4)), 0.0)
-    assert theta_star(plain, (0, 0), (3, 3)).success
-    assert DStarLite(plain, (0, 0), (3, 3)).plan().success
+@pytest.mark.parametrize("seed", range(15))
+def test_theta_star_on_cost_grids(seed):
+    grid = random_cost_grid(seed, weight=2.0)
+    start, goal = corner_endpoints(grid)
+    result = theta_star(grid, start, goal)
+    assert result.success == dijkstra(grid, start, goal).success
+    if not result.success:
+        return
+    assert result.cost == pytest.approx(weighted_path_cost(grid, result.path))
+    for a, b in zip(result.path, result.path[1:], strict=False):
+        assert line_of_sight(grid, a, b)
+    assert result.cost >= path_cost(result.path) - 1e-9  # costs never make it cheaper
+
+
+def test_theta_star_costs_pull_the_path_to_the_corridor_centre():
+    costed = CORRIDOR.with_costs(proximity_costs(CORRIDOR, radius=3.0), weight=3.0)
+    plain = theta_star(CORRIDOR, (1, 0), (1, 29))
+    aware = theta_star(costed, (1, 0), (1, 29))
+    assert plain.path == [(1, 0), (1, 29)]  # one straight segment along the wall
+    assert max(r for r, _ in aware.path) >= 3  # out to the middle row
+    assert weighted_path_cost(costed, aware.path) < weighted_path_cost(costed, plain.path)
+
+
+@pytest.mark.parametrize("connectivity", [Connectivity.FOUR, Connectivity.EIGHT])
+@pytest.mark.parametrize("seed", range(15))
+def test_dstar_lite_on_cost_grids_matches_dijkstra(seed, connectivity):
+    """Cost-aware moves are directed (entering a cell pays its cost); D* Lite must still
+    equal a fresh optimal search, initially and after moves and map changes."""
+    rng = np.random.default_rng(seed)
+    grid = random_cost_grid(seed, weight=3.0)
+    start, goal = corner_endpoints(grid)
+    planner = DStarLite(grid, start, goal, connectivity=connectivity)
+    occupied = grid.occupied.copy()
+    result = planner.plan()
+    for step in range(4):
+        reference = dijkstra(grid.with_occupied(occupied), start, goal, connectivity=connectivity)
+        assert result.status == reference.status, step
+        if reference.success:
+            assert result.cost == pytest.approx(reference.cost), step
+            assert_valid_path(grid.with_occupied(occupied), result.path, start, goal, connectivity)
+        if result.success and len(result.path) > 3:
+            start = result.path[2]
+            planner.move_start(start)
+        cells = {tuple(int(v) for v in rng.integers(0, 20, size=2)) for _ in range(6)}
+        changes = {c: bool(rng.random() < 0.6) for c in cells if c not in (start, goal)}
+        for cell, value in changes.items():
+            occupied[cell] = value
+        planner.update_cells(changes)
+        result = planner.plan()
+
+
+def test_dstar_lite_keeps_costs_in_its_grid_snapshot():
+    grid = random_cost_grid(1, weight=2.0)
+    planner = DStarLite(grid, *corner_endpoints(grid))
+    assert planner.grid.is_cost_aware
+    np.testing.assert_array_equal(planner.grid.costs, grid.costs)

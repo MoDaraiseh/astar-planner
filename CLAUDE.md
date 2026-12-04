@@ -48,9 +48,10 @@ python -m venv .venv                                         # once
   `line_of_sight`, `supercover_cells` (exact integer traversal; corner crossings check both side
   cells), `segment_cost` / `weighted_path_cost`. Smooth against the grid that was searched.
 - `src/gridplan/theta_star.py`: `theta_star` (any-angle; default heuristic Euclidean, because
-  Octile is inadmissible for any-angle paths). 2D, plain grids only.
+  Octile is inadmissible for any-angle paths). Cost-aware via `segment_cost`.
 - `src/gridplan/dstar_lite.py`: `DStarLite` (optimized, lazy-deletion heap, rounded keys, own
-  mutable map) and `navigate()` (sensor-range exploration with D* Lite or A*). 2D, plain grids only.
+  mutable map; cost-aware with costs charged to the cell entered) and `navigate()`
+  (sensor-range exploration with D* Lite or A*; senses obstacles appearing and disappearing).
 - `src/gridplan/grid3d.py`: `VoxelGrid` (cells `(layer, row, col)`, SIX/EIGHTEEN/TWENTY_SIX,
   generalized no-corner-cutting), `random_voxel_grid`. A*/Dijkstra/Greedy only.
 - `src/gridplan/ros.py`: ROS conversions (data row-major, y up: row = y, col = x; origin = outer

@@ -201,3 +201,29 @@ def test_replanning_stress_on_open_maps(seed):
         planner.update_cells(changes)
         result = planner.plan()
         assert_matches_dijkstra(result, OccupancyGrid(occupied), start, goal, connectivity)
+
+
+@pytest.mark.parametrize("planner", ["dstar", "astar"])
+def test_navigation_notices_obstacles_that_are_gone(planner):
+    # The robot believes a wall blocks the direct route; in reality it has a gap.
+    believed = grid_from_rows(
+        [
+            "...........",
+            "...........",
+            ".....#.....",
+            ".....#.....",
+            ".....#.....",
+            "...........",
+            "...........",
+        ]
+    )
+    truth = OccupancyGrid.empty(7, 11)  # the wall is gone
+    nav = navigate(truth, (3, 0), (3, 10), sensor_range=2.5, planner=planner, known=believed)
+    assert nav.reached_goal
+    assert not nav.known.occupied.any()  # every phantom cell it passed near was cleared
+    # It drove straight through where the wall was believed to be.
+    assert (3, 5) in nav.trajectory
+    # It starts steering around the believed wall, then goes straight once it sees the
+    # gap: shorter than the detour its outdated map would have required.
+    detour = dijkstra(believed, (3, 0), (3, 10)).cost
+    assert 10.0 <= nav.distance < detour - 0.5

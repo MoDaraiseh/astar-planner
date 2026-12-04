@@ -30,9 +30,23 @@ from gridplan.grid import OccupancyGrid
 
 
 def inflate(
-    grid: OccupancyGrid, robot_radius: float, *, border_is_obstacle: bool = False
+    grid: OccupancyGrid,
+    robot_radius: float,
+    *,
+    border_is_obstacle: bool = False,
+    along_segments: bool = False,
 ) -> OccupancyGrid:
     """Return a new grid with every obstacle grown by ``robot_radius``.
+
+    Plain inflation guarantees the clearance at cell *centres*, which is what grid
+    paths visit. A straight segment (from :func:`gridplan.smoothing.smooth_path` or
+    Theta*) also passes through other points of the cells it crosses, up to half a
+    cell diagonal (``sqrt(2) / 2`` cells) from their centres. With
+    ``along_segments=True`` obstacles grow by that much extra, so **every point**
+    of any path whose segments cross only free cells keeps ``robot_radius`` of
+    clearance: distance to the nearest obstacle changes by at most 1 m per metre
+    moved, and no point of a cell is further than ``sqrt(2) / 2`` cells from its
+    centre.
 
     Args:
         grid: The original map. It is not modified.
@@ -40,6 +54,8 @@ def inflate(
             ``grid.resolution`` (metres per cell).
         border_is_obstacle: Treat the area outside the map as an obstacle, so the
             robot also keeps its distance from the map edge.
+        along_segments: Guarantee the clearance along straight segments too, at
+            the cost of blocking slightly more space (see above).
 
     Returns:
         The inflated grid, with the same ``resolution``, ``origin`` and costs.
@@ -49,9 +65,16 @@ def inflate(
     """
     if robot_radius < 0:
         raise ValueError(f"robot_radius must be non-negative, got {robot_radius}")
-    footprint = inflation_footprint(robot_radius / grid.resolution)
+    radius_cells = robot_radius / grid.resolution
+    if along_segments:
+        radius_cells += HALF_CELL_DIAGONAL
+    footprint = inflation_footprint(radius_cells)
     occupied = _dilate(grid.occupied, footprint, pad_value=border_is_obstacle)
     return grid.with_occupied(occupied)  # keeps resolution, origin and costs
+
+
+HALF_CELL_DIAGONAL = math.sqrt(2.0) / 2.0
+"""Furthest any point of a cell is from its centre, in cells."""
 
 
 def inflation_footprint(radius_cells: float) -> NDArray[np.bool_]:

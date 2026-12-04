@@ -14,6 +14,10 @@ When expanding ``cell`` and relaxing a ``neighbor``, it tries two options:
 So parents are no longer adjacent cells; the path is a list of waypoints joined
 by straight segments, and its cost is their total Euclidean length.
 
+Cost-aware grids (:meth:`OccupancyGrid.with_costs`) are supported: segments are
+costed with :func:`gridplan.smoothing.segment_cost`, and ``result.cost`` equals
+:func:`gridplan.smoothing.weighted_path_cost` of the path.
+
 Heuristic: use **Euclidean** (the default). Octile is admissible for grid moves
 but can *overestimate* an any-angle path (a straight line at a shallow angle is
 shorter than the octile route), so it is not admissible here.
@@ -29,19 +33,17 @@ import itertools
 import math
 import time
 
+from gridplan._common import check_in_bounds, elapsed, heap_key
 from gridplan.grid import Cell, Connectivity, OccupancyGrid, resolve_connectivity
 from gridplan.heuristics import Heuristic, euclidean
 from gridplan.search import (
     SearchResult,
     SearchStatus,
     SearchTrace,
-    _check_in_bounds,
-    _elapsed,
-    _failure,
-    _heap_key,
+    failure_result,
     reconstruct_path,
 )
-from gridplan.smoothing import line_of_sight
+from gridplan.smoothing import line_of_sight, segment_cost
 
 
 def theta_star(
@@ -73,19 +75,14 @@ def theta_star(
     """
     if len(grid.shape) != 2:
         raise ValueError("Theta* supports 2D grids only (its line-of-sight check is 2D)")
-    if getattr(grid, "is_cost_aware", False):
-        raise ValueError(
-            "Theta* does not support cost-aware grids yet: its straight segments are "
-            "costed by length only. Use A* (+ smooth_path, which is cost-aware)."
-        )
     connectivity = resolve_connectivity(grid, connectivity)
     t_start = time.perf_counter()
-    _check_in_bounds(grid, start, "start")
-    _check_in_bounds(grid, goal, "goal")
+    check_in_bounds(grid, start, "start")
+    check_in_bounds(grid, goal, "goal")
     if not grid.is_free(start):
-        return _failure(SearchStatus.START_INVALID, 0, t_start)
+        return failure_result(SearchStatus.START_INVALID, 0, t_start)
     if not grid.is_free(goal):
-        return _failure(SearchStatus.GOAL_INVALID, 0, t_start)
+        return failure_result(SearchStatus.GOAL_INVALID, 0, t_start)
 
     h = heuristic if heuristic is not None else euclidean
     trace: SearchTrace[Cell] | None = SearchTrace() if record_trace else None
@@ -94,7 +91,7 @@ def theta_star(
     parent: dict[Cell, Cell] = {}  # the start has no parent
     closed: set[Cell] = set()
     h_start = h(start, goal)
-    open_heap = [(_heap_key(h_start), h_start, next(counter), start)]
+    open_heap = [(heap_key(h_start), h_start, next(counter), start)]
 
     while open_heap:
         cell = heapq.heappop(open_heap)[-1]
@@ -107,7 +104,7 @@ def theta_star(
         if cell == goal:
             path = reconstruct_path(parent, goal)
             return SearchResult(
-                SearchStatus.SUCCESS, path, g_cost[goal], len(closed), _elapsed(t_start), trace
+                SearchStatus.SUCCESS, path, g_cost[goal], len(closed), elapsed(t_start), trace
             )
 
         for neighbor, _ in grid.neighbors(cell, connectivity):
@@ -118,12 +115,12 @@ def theta_star(
                 g_cost[neighbor] = new_g
                 parent[neighbor] = via
                 h_value = h(neighbor, goal)
-                f = _heap_key(new_g + h_value)
+                f = heap_key(new_g + h_value)
                 heapq.heappush(open_heap, (f, h_value, next(counter), neighbor))
                 if trace is not None:
                     trace.discovered[-1].append(neighbor)
 
-    return _failure(SearchStatus.NO_PATH, len(closed), t_start, trace)
+    return failure_result(SearchStatus.NO_PATH, len(closed), t_start, trace)
 
 
 def _best_connection(
@@ -133,12 +130,18 @@ def _best_connection(
     parent: dict[Cell, Cell],
     g_cost: dict[Cell, float],
 ) -> tuple[Cell, float]:
-    """Return ``(new_parent, new_g)`` for ``neighbor``: straight from grandparent if visible."""
+    """Return ``(new_parent, new_g)`` for ``neighbor``: the cheaper of the two options.
+
+    Path 1 goes through ``cell``; path 2 goes straight from ``cell``'s parent, if it
+    can see ``neighbor``. On a plain grid path 2 is never longer (triangle
+    inequality), so this is classic Theta*. On a cost-aware grid the straight line
+    can cross expensive cells, so both are compared, using :func:`segment_cost`
+    (the same measure cost-aware smoothing uses).
+    """
+    via_cell = g_cost[cell] + segment_cost(grid, cell, neighbor)
     grandparent = parent.get(cell)
     if grandparent is not None and line_of_sight(grid, grandparent, neighbor):
-        return grandparent, g_cost[grandparent] + _distance(grandparent, neighbor)
-    return cell, g_cost[cell] + _distance(cell, neighbor)
-
-
-def _distance(a: Cell, b: Cell) -> float:
-    return math.hypot(a[0] - b[0], a[1] - b[1])
+        via_grandparent = g_cost[grandparent] + segment_cost(grid, grandparent, neighbor)
+        if via_grandparent <= via_cell:
+            return grandparent, via_grandparent
+    return cell, via_cell
