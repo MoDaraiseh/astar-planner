@@ -87,7 +87,8 @@ length, so every heuristic above stays admissible.
 - **Mutation checks.** For the subtle parts (corner rules, D\* Lite repairs, cost
   handling), the code was deliberately broken to confirm the tests fail.
 - **Docs are tests.** Every Python example in the README and in `docs/` is run by
-  `tests/test_docs.py`.
+  `tests/test_docs.py`, and `tests/test_benchmark_numbers.py` recomputes every
+  deterministic number in `docs/BENCHMARKS.md` and the README excerpt.
 - **ROS and Nav2 in containers.** CI runs the ROS tests in the official `ros:jazzy`
   image against real message types, and a real Nav2 `planner_server` with the
   plugin, because neither can run on the development machine.

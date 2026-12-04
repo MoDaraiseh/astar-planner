@@ -55,7 +55,7 @@ print(round(path_cost(waypoints), 2))  # 57.4
 
 | Piece | State | How it is verified |
 |---|---|---|
-| Planners, heuristics, inflation, costs, smoothing, 3D | Working | ~1,500 tests: properties against independent references on seeded random maps, brute-force checks, mutation checks |
+| Planners, heuristics, inflation, costs, smoothing, 3D | Working | Property tests against independent references on seeded random maps, brute-force checks, mutation checks |
 | ROS 2 conversions and node | Working in CI | Real messages, TF and the node end to end, on ROS 2 Humble and Jazzy |
 | Nav2 plugin | Working in CI | Built for Humble and Jazzy; a real Nav2 `planner_server` plans through it on its live costmap |
 | Full navigation in simulation | Working in CI | Nav2's loopback simulator drives a TurtleBot3 to a goal on gridplan's paths (Jazzy) |
@@ -88,7 +88,8 @@ re-running A* from scratch.
 
 CI runs all of this on Python 3.10–3.14 (Ubuntu) and 3.14 (Windows), plus the ROS 2,
 Nav2 and simulation jobs. Every Python example in this README and in `docs/` is executed by
-the test suite, so the numbers above stay true.
+the test suite, and every deterministic benchmark number (node counts, costs,
+clearances) is recomputed, so the numbers above stay true.
 
 ```
 src/gridplan/       the library: grid, heuristics, search, theta_star, dstar_lite,

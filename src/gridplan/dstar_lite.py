@@ -39,6 +39,7 @@ import numpy as np
 
 from gridplan._common import heap_key
 from gridplan.grid import (
+    SQRT2,
     Cell,
     Connectivity,
     Node,
@@ -258,6 +259,15 @@ class DStarLite:
         """
         if self._occupied[a] or self._occupied[b]:
             return INF
+        if len(a) == 2:  # the common case, without the general loop below
+            d_row, d_col = b[0] - a[0], b[1] - a[1]
+            if not (d_row and d_col):
+                return self._entering(b, 1.0)
+            if self._connectivity is Connectivity.FOUR:
+                return INF
+            if self._occupied[a[0] + d_row, a[1]] or self._occupied[a[0], a[1] + d_col]:
+                return INF
+            return self._entering(b, SQRT2)
         delta = [y - x for x, y in zip(a, b, strict=True)]
         axes = [i for i, d in enumerate(delta) if d]
         if len(axes) > self._connectivity.max_axes:
