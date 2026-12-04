@@ -253,7 +253,7 @@ goes around. Dark cells are obstacles it saw.
 ## 3D voxel grids
 
 `VoxelGrid` holds a 3D occupancy array indexed `(layer, row, col)`, with layer 0 at
-the bottom. A*, Dijkstra and Greedy work on it unchanged:
+the bottom. Every planner works on it: A*, Dijkstra, Greedy, Theta\* and D\* Lite.
 
 ```python
 from gridplan import astar, random_voxel_grid
@@ -276,5 +276,7 @@ generalizes: a multi-axis move needs every partial step to be free. Octile becom
 
 ![3D A*](images/voxels_astar.png)
 
-Theta\*, D\* Lite, inflation and smoothing are 2D only for now and raise a clear
-error if given a `VoxelGrid`.
+Inflation (`inflate`, `obstacle_distance`), line of sight and smoothing work in 3D
+too: the line traversal includes every voxel a segment touches, including the
+edge and corner cases, and `inflate(..., along_segments=True)` adds half a cube
+diagonal (√3/2 voxels). Only the `navigate()` simulator is 2D-only.

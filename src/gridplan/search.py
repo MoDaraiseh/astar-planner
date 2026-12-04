@@ -24,7 +24,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Generic, Protocol, cast
+from typing import Generic, Protocol
 
 from gridplan._common import check_in_bounds, elapsed, heap_key
 from gridplan.grid import CellT, Connectivity, Node, SearchSpace, resolve_connectivity
@@ -254,21 +254,16 @@ def plan(
             record_trace=record_trace,
         )
     if algorithm == "theta":
-        # Deferred imports: theta_star imports this module.
-        from gridplan.grid import Cell, OccupancyGrid
-        from gridplan.theta_star import theta_star
+        from gridplan.theta_star import theta_star  # deferred: theta_star imports this module
 
-        if not isinstance(grid, OccupancyGrid):
-            raise ValueError("Theta* supports 2D grids only (its line-of-sight check is 2D)")
-        result = theta_star(
+        return theta_star(
             grid,
-            cast(Cell, start),
-            cast(Cell, goal),
+            start,
+            goal,
             heuristic=heuristic,
             connectivity=connectivity,
             record_trace=record_trace,
         )
-        return cast("SearchResult[CellT]", result)
     raise ValueError(f"unknown algorithm {algorithm!r}; choose from {ALGORITHMS}")
 
 

@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from functools import cache
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from gridplan.grid import Connectivity, OccupancyGrid, check_connectivity
 
@@ -112,6 +112,15 @@ class VoxelGrid:
         """Return whether ``cell`` is inside the grid and not an obstacle."""
         return self.in_bounds(cell) and not self.occupied[cell]
 
+    def with_occupied(self, occupied: ArrayLike) -> VoxelGrid:
+        """Return a copy with a different obstacle array but the same metadata."""
+        return VoxelGrid(np.asarray(occupied, dtype=bool), self.resolution, self.origin)
+
+    @property
+    def is_cost_aware(self) -> bool:
+        """Voxel grids carry no traversal costs (see :meth:`OccupancyGrid.with_costs`)."""
+        return False
+
     def layer(self, index: int) -> OccupancyGrid:
         """One horizontal slice as a 2D grid."""
         return OccupancyGrid(self.occupied[index], resolution=self.resolution)
@@ -124,14 +133,41 @@ class VoxelGrid:
         Raises:
             ValueError: If ``connectivity`` is not a 3D connectivity.
         """
-        layer, row, col = cell
-        for move in _moves(connectivity):
-            d_layer, d_row, d_col = move.step
-            target = (layer + d_layer, row + d_row, col + d_col)
-            if not self.is_free(target):
-                continue
-            if all(self.is_free((layer + a, row + b, col + c)) for a, b, c in move.partials):
-                yield target, move.cost
+        return voxel_free_neighbors(self.occupied, cell, connectivity)
+
+
+def voxel_free_neighbors(
+    occupied: NDArray[np.bool_], cell: Cell3D, connectivity: Connectivity
+) -> Iterator[tuple[Cell3D, float]]:
+    """The 3D move rule on a raw boolean array (see :meth:`VoxelGrid.neighbors`).
+
+    Exists so planners that keep their own *mutable* map, like D* Lite, use
+    exactly the same moves and corner rule as :class:`VoxelGrid`.
+    """
+    layers, rows, cols = occupied.shape
+
+    def is_free(c: Cell3D) -> bool:
+        return 0 <= c[0] < layers and 0 <= c[1] < rows and 0 <= c[2] < cols and not occupied[c]
+
+    layer, row, col = cell
+    for move in _moves(connectivity):
+        d_layer, d_row, d_col = move.step
+        target = (layer + d_layer, row + d_row, col + d_col)
+        if is_free(target) and all(
+            is_free((layer + a, row + b, col + c)) for a, b, c in move.partials
+        ):
+            yield target, move.cost
+
+
+def adjacent_voxels(
+    shape: tuple[int, ...], cell: Cell3D, connectivity: Connectivity
+) -> Iterator[Cell3D]:
+    """In-bounds voxels one move away from ``cell``, ignoring obstacles."""
+    layers, rows, cols = shape
+    for move in _moves(connectivity):
+        c = (cell[0] + move.step[0], cell[1] + move.step[1], cell[2] + move.step[2])
+        if 0 <= c[0] < layers and 0 <= c[1] < rows and 0 <= c[2] < cols:
+            yield c
 
 
 def random_voxel_grid(

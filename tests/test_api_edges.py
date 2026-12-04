@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
-from gridplan.dstar_lite import DStarLite  # noqa: E402
+from gridplan.dstar_lite import DStarLite, navigate  # noqa: E402
 from gridplan.grid import OccupancyGrid  # noqa: E402
 from gridplan.grid3d import VoxelGrid, random_voxel_grid  # noqa: E402
 from gridplan.inflation import inflation_footprint, obstacle_distance, proximity_costs  # noqa: E402
@@ -38,11 +38,11 @@ def test_plan_dispatches_every_algorithm(algorithm):
     assert result.path[0] == (0, 0) and result.path[-1] == (4, 4)
 
 
-def test_plan_rejects_unknown_algorithm_and_theta_in_3d():
+def test_plan_rejects_unknown_algorithm_and_runs_theta_in_3d():
     with pytest.raises(ValueError, match="unknown algorithm"):
         plan("rrt", OccupancyGrid.empty(2, 2), (0, 0), (1, 1))
-    with pytest.raises(ValueError, match="2D"):
-        plan("theta", VoxelGrid.empty(2, 2, 2), (0, 0, 0), (1, 1, 1))
+    result = plan("theta", VoxelGrid.empty(3, 3, 3), (0, 0, 0), (2, 2, 2))
+    assert result.path == [(0, 0, 0), (2, 2, 2)]  # one straight segment
 
 
 @pytest.mark.parametrize("cell", [(-1, 0), (0, -1), (3, 0), (0, 3)])
@@ -62,8 +62,10 @@ def test_input_validation():
         proximity_costs(grid, 1.0, decay=-1.0)
     with pytest.raises(ValueError, match="no free cells"):
         corner_endpoints(OccupancyGrid(np.ones((2, 2), dtype=bool)))
-    with pytest.raises(ValueError, match="2D"):
-        line_of_sight(VoxelGrid.empty(2, 2, 2), (0, 0, 0), (1, 1, 1))
+    with pytest.raises(ValueError, match="outside"):
+        line_of_sight(VoxelGrid.empty(2, 2, 2), (0, 0, 0), (2, 2, 2))
+    with pytest.raises(ValueError, match="2D robot"):
+        navigate(VoxelGrid.empty(2, 2, 2), (0, 0, 0), (1, 1, 1))
     with pytest.raises(ValueError, match="max_frames"):
         list(trace_frames(astar(grid, (0, 0), (2, 2), record_trace=True).trace, max_frames=0))
     assert path_cells([]) == []

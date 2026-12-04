@@ -14,7 +14,7 @@ When expanding ``cell`` and relaxing a ``neighbor``, it tries two options:
 So parents are no longer adjacent cells; the path is a list of waypoints joined
 by straight segments, and its cost is their total Euclidean length.
 
-Cost-aware grids (:meth:`OccupancyGrid.with_costs`) are supported: segments are
+Cost-aware grids (:meth:`gridplan.grid.OccupancyGrid.with_costs`) are supported: segments are
 costed with :func:`gridplan.smoothing.segment_cost`, and ``result.cost`` equals
 :func:`gridplan.smoothing.weighted_path_cost` of the path.
 
@@ -34,7 +34,7 @@ import math
 import time
 
 from gridplan._common import check_in_bounds, elapsed, heap_key
-from gridplan.grid import Cell, Connectivity, OccupancyGrid, resolve_connectivity
+from gridplan.grid import CellT, Connectivity, SearchSpace, resolve_connectivity
 from gridplan.heuristics import Heuristic, euclidean
 from gridplan.search import (
     SearchResult,
@@ -47,9 +47,9 @@ from gridplan.smoothing import line_of_sight, segment_cost
 
 
 def theta_star(
-    grid: OccupancyGrid,
-    start: Cell,
-    goal: Cell,
+    grid: SearchSpace[CellT],
+    start: CellT,
+    goal: CellT,
     *,
     heuristic: Heuristic | None = None,
     connectivity: Connectivity | None = None,
@@ -70,11 +70,11 @@ def theta_star(
             The segments themselves can be at any angle either way.
         record_trace: Record the expansion order for visualization.
 
+    Works on 2D grids and 3D ``VoxelGrid`` grids.
+
     Raises:
-        ValueError: If ``start`` or ``goal`` is out of bounds, or the grid is not 2D.
+        ValueError: If ``start`` or ``goal`` is out of bounds.
     """
-    if len(grid.shape) != 2:
-        raise ValueError("Theta* supports 2D grids only (its line-of-sight check is 2D)")
     connectivity = resolve_connectivity(grid, connectivity)
     t_start = time.perf_counter()
     check_in_bounds(grid, start, "start")
@@ -85,11 +85,11 @@ def theta_star(
         return failure_result(SearchStatus.GOAL_INVALID, 0, t_start)
 
     h = heuristic if heuristic is not None else euclidean
-    trace: SearchTrace[Cell] | None = SearchTrace() if record_trace else None
+    trace: SearchTrace[CellT] | None = SearchTrace() if record_trace else None
     counter = itertools.count()
-    g_cost: dict[Cell, float] = {start: 0.0}
-    parent: dict[Cell, Cell] = {}  # the start has no parent
-    closed: set[Cell] = set()
+    g_cost: dict[CellT, float] = {start: 0.0}
+    parent: dict[CellT, CellT] = {}  # the start has no parent
+    closed: set[CellT] = set()
     h_start = h(start, goal)
     open_heap = [(heap_key(h_start), h_start, next(counter), start)]
 
@@ -124,12 +124,12 @@ def theta_star(
 
 
 def _best_connection(
-    grid: OccupancyGrid,
-    cell: Cell,
-    neighbor: Cell,
-    parent: dict[Cell, Cell],
-    g_cost: dict[Cell, float],
-) -> tuple[Cell, float]:
+    grid: SearchSpace[CellT],
+    cell: CellT,
+    neighbor: CellT,
+    parent: dict[CellT, CellT],
+    g_cost: dict[CellT, float],
+) -> tuple[CellT, float]:
     """Return ``(new_parent, new_g)`` for ``neighbor``: the cheaper of the two options.
 
     Path 1 goes through ``cell``; path 2 goes straight from ``cell``'s parent, if it

@@ -21,21 +21,26 @@ radius <= 0.5 cells fits in a single free cell, so no inflation happens.
 
 from __future__ import annotations
 
+import itertools
 import math
+from typing import TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
 
 from gridplan.grid import OccupancyGrid
+from gridplan.grid3d import VoxelGrid
+
+GridT = TypeVar("GridT", OccupancyGrid, VoxelGrid)
 
 
 def inflate(
-    grid: OccupancyGrid,
+    grid: GridT,
     robot_radius: float,
     *,
     border_is_obstacle: bool = False,
     along_segments: bool = False,
-) -> OccupancyGrid:
+) -> GridT:
     """Return a new grid with every obstacle grown by ``robot_radius``.
 
     Plain inflation guarantees the clearance at cell *centres*, which is what grid
@@ -65,38 +70,38 @@ def inflate(
     """
     if robot_radius < 0:
         raise ValueError(f"robot_radius must be non-negative, got {robot_radius}")
+    dims = grid.occupied.ndim
     radius_cells = robot_radius / grid.resolution
     if along_segments:
-        radius_cells += HALF_CELL_DIAGONAL
-    footprint = inflation_footprint(radius_cells)
+        radius_cells += math.sqrt(dims) / 2.0  # furthest a point of a cell is from its centre
+    footprint = inflation_footprint(radius_cells, dims)
     occupied = _dilate(grid.occupied, footprint, pad_value=border_is_obstacle)
     return grid.with_occupied(occupied)  # keeps resolution, origin and costs
 
 
 HALF_CELL_DIAGONAL = math.sqrt(2.0) / 2.0
-"""Furthest any point of a cell is from its centre, in cells."""
+"""Furthest any point of a 2D cell is from its centre, in cells (``sqrt(3) / 2`` in 3D)."""
 
 
-def inflation_footprint(radius_cells: float) -> NDArray[np.bool_]:
+def inflation_footprint(radius_cells: float, dims: int = 2) -> NDArray[np.bool_]:
     """Offsets from an obstacle that a robot of this radius (in cells) cannot occupy.
 
-    Returns a square boolean kernel of odd size, centred on the obstacle cell.
-    ``kernel[k + dr, k + dc]`` is True if a robot centred at offset ``(dr, dc)``
-    would overlap the obstacle (``k`` is the kernel's half-width).
+    Returns a square (2D) or cubic (3D) boolean kernel of odd size, centred on the
+    obstacle cell: ``kernel[k + d0, k + d1, ...]`` is True if a robot centred at
+    offset ``(d0, d1, ...)`` would overlap the obstacle (``k`` is the half-width).
     """
     if radius_cells < 0:
         raise ValueError(f"radius_cells must be non-negative, got {radius_cells}")
     half = math.ceil(radius_cells + 0.5)  # beyond this offset even the nearest edge is too far
     offsets = np.arange(-half, half + 1)
-    d_row, d_col = np.meshgrid(offsets, offsets, indexing="ij")
-    gap_row = np.maximum(np.abs(d_row) - 0.5, 0.0)
-    gap_col = np.maximum(np.abs(d_col) - 0.5, 0.0)
-    footprint = np.hypot(gap_row, gap_col) < radius_cells
-    footprint[half, half] = True  # an obstacle always blocks its own cell
+    axes = np.meshgrid(*([offsets] * dims), indexing="ij")
+    gaps = [np.maximum(np.abs(axis) - 0.5, 0.0) for axis in axes]
+    footprint = np.sqrt(sum(g * g for g in gaps)) < radius_cells
+    footprint[(half,) * dims] = True  # an obstacle always blocks its own cell
     return footprint
 
 
-def obstacle_distance(grid: OccupancyGrid, max_distance: float) -> NDArray[np.floating]:
+def obstacle_distance(grid: OccupancyGrid | VoxelGrid, max_distance: float) -> NDArray[np.floating]:
     """Distance in metres from each cell centre to the nearest obstacle cell's edge.
 
     Uses the same geometry as :func:`inflate` (obstacles are whole squares).
@@ -107,16 +112,14 @@ def obstacle_distance(grid: OccupancyGrid, max_distance: float) -> NDArray[np.fl
         raise ValueError(f"max_distance must be non-negative, got {max_distance}")
     radius_cells = max_distance / grid.resolution
     half = math.ceil(radius_cells + 0.5)
-    rows, cols = grid.shape
     padded = np.pad(grid.occupied, half, constant_values=False)
     distance = np.full(grid.shape, np.inf)
-    for d_row in range(-half, half + 1):
-        for d_col in range(-half, half + 1):
-            gap = math.hypot(max(abs(d_row) - 0.5, 0.0), max(abs(d_col) - 0.5, 0.0))
-            if gap > radius_cells:
-                continue
-            shifted = padded[half + d_row : half + d_row + rows, half + d_col : half + d_col + cols]
-            np.minimum(distance, np.where(shifted, gap, np.inf), out=distance)
+    for offset in itertools.product(range(-half, half + 1), repeat=grid.occupied.ndim):
+        gap = math.sqrt(sum(max(abs(d) - 0.5, 0.0) ** 2 for d in offset))
+        if gap > radius_cells:
+            continue
+        shifted = padded[_shifted_window(half, offset, grid.shape)]
+        np.minimum(distance, np.where(shifted, gap, np.inf), out=distance)
     distance[grid.occupied] = 0.0
     return distance * grid.resolution
 
@@ -150,14 +153,21 @@ def _dilate(
 ) -> NDArray[np.bool_]:
     """Binary dilation: OR together copies of ``occupied`` shifted by each footprint offset.
 
-    Cost is O(cells x footprint offsets), fine for typical robot radii. (A
-    distance transform would be O(cells) regardless of radius, but needs scipy.)
+    Works in 2D and 3D. Cost is O(cells x footprint offsets), fine for typical robot
+    radii. (A distance transform would be O(cells) regardless of radius, but needs
+    scipy.)
     """
     half = footprint.shape[0] // 2
     padded = np.pad(occupied, half, constant_values=pad_value)
-    rows, cols = occupied.shape
     result = np.zeros_like(occupied)
-    for d_row, d_col in np.argwhere(footprint) - half:
-        # Cell (r, c) is blocked if there is an obstacle at (r + d_row, c + d_col).
-        result |= padded[half + d_row : half + d_row + rows, half + d_col : half + d_col + cols]
+    for offset in np.argwhere(footprint) - half:
+        # A cell is blocked if there is an obstacle at cell + offset.
+        result |= padded[_shifted_window(half, tuple(int(d) for d in offset), occupied.shape)]
     return result
+
+
+def _shifted_window(
+    half: int, offset: tuple[int, ...], shape: tuple[int, ...]
+) -> tuple[slice, ...]:
+    """Slices into an array padded by ``half`` that line cell ``x`` up with ``x + offset``."""
+    return tuple(slice(half + d, half + d + n) for d, n in zip(offset, shape, strict=True))
