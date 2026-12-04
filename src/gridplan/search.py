@@ -24,8 +24,9 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Generic, Protocol, cast
+from typing import Generic, Protocol, cast
 
+from gridplan._common import check_in_bounds, elapsed, heap_key
 from gridplan.grid import CellT, Connectivity, Node, SearchSpace, resolve_connectivity
 from gridplan.heuristics import Heuristic, default_heuristic, zero
 
@@ -294,7 +295,7 @@ def best_first_search(
     * ``counter`` breaks remaining ties first-in-first-out, which keeps results
       deterministic and means tuples never fall through to comparing cells.
 
-    ``f`` is rounded to ``_F_DECIMALS`` places before going on the heap. With
+    ``f`` is rounded (``_common.heap_key``) before going on the heap. With
     sqrt(2) diagonals, ``g`` (a running sum) and ``h`` (a closed-form formula) pick
     up different floating-point error, so mathematically equal ``f`` values would
     differ in the last bit and the ``h`` tie-break would never fire. Only the heap
@@ -323,18 +324,18 @@ def best_first_search(
     """
     t_start = time.perf_counter()
     connectivity = resolve_connectivity(grid, connectivity)
-    _check_in_bounds(grid, start, "start")
-    _check_in_bounds(grid, goal, "goal")
+    check_in_bounds(grid, start, "start")
+    check_in_bounds(grid, goal, "goal")
     if not grid.is_free(start):
-        return _failure(SearchStatus.START_INVALID, 0, t_start)
+        return failure_result(SearchStatus.START_INVALID, 0, t_start)
     if not grid.is_free(goal):
-        return _failure(SearchStatus.GOAL_INVALID, 0, t_start)
+        return failure_result(SearchStatus.GOAL_INVALID, 0, t_start)
 
     trace: SearchTrace[CellT] | None = SearchTrace() if record_trace else None
     counter = itertools.count()
     h_start = heuristic(start, goal)
     open_heap: list[tuple[float, float, int, CellT]] = [
-        (_heap_key(priority(0.0, h_start)), h_start, next(counter), start)
+        (heap_key(priority(0.0, h_start)), h_start, next(counter), start)
     ]
     g_cost: dict[CellT, float] = {start: 0.0}
     came_from: dict[CellT, CellT] = {}
@@ -352,7 +353,7 @@ def best_first_search(
         if cell == goal:
             path = reconstruct_path(came_from, goal)
             return SearchResult(
-                SearchStatus.SUCCESS, path, g_cost[goal], len(closed), _elapsed(t_start), trace
+                SearchStatus.SUCCESS, path, g_cost[goal], len(closed), elapsed(t_start), trace
             )
 
         for neighbor, step_cost in grid.neighbors(cell, connectivity):
@@ -363,12 +364,12 @@ def best_first_search(
                 g_cost[neighbor] = new_g
                 came_from[neighbor] = cell
                 h = heuristic(neighbor, goal)
-                f = _heap_key(priority(new_g, h))
+                f = heap_key(priority(new_g, h))
                 heapq.heappush(open_heap, (f, h, next(counter), neighbor))
                 if trace is not None:
                     trace.discovered[-1].append(neighbor)
 
-    return _failure(SearchStatus.NO_PATH, len(closed), t_start, trace)
+    return failure_result(SearchStatus.NO_PATH, len(closed), t_start, trace)
 
 
 def reconstruct_path(came_from: dict[CellT, CellT], goal: CellT) -> list[CellT]:
@@ -390,27 +391,12 @@ def path_cost(path: Sequence[Node]) -> float:
 
 # --- helpers ------------------------------------------------------------------
 
-_F_DECIMALS = 9
-"""Precision of heap keys; far finer than any real step cost, coarser than float noise."""
 
-
-def _heap_key(f: float) -> float:
-    return round(f, _F_DECIMALS)
-
-
-def _check_in_bounds(grid: SearchSpace[Any], cell: Any, name: str) -> None:
-    if not grid.in_bounds(cell):
-        raise ValueError(f"{name} {cell} is outside the grid of shape {grid.shape}")
-
-
-def _elapsed(t_start: float) -> float:
-    return time.perf_counter() - t_start
-
-
-def _failure(
+def failure_result(
     status: SearchStatus,
     nodes_expanded: int,
     t_start: float,
-    trace: SearchTrace | None = None,
+    trace: SearchTrace[CellT] | None = None,
 ) -> SearchResult[CellT]:
-    return SearchResult(status, [], math.inf, nodes_expanded, _elapsed(t_start), trace)
+    """A result for a search that found no path (``path=[]``, ``cost=inf``)."""
+    return SearchResult(status, [], math.inf, nodes_expanded, elapsed(t_start), trace)

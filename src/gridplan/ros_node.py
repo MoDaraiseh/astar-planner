@@ -13,15 +13,20 @@ Topics:
   ``gridplan_msgs/srv/PlanOnMap``) if ``ros2/gridplan_msgs`` is built: plans on the
   map sent with the request. The Nav2 plugin uses this, sending its current costmap.
 
+Planner parameters can be changed while running (``ros2 param set``); the stored
+map is re-processed at once, and invalid values are rejected with the reason.
+
 For ``/goal_pose`` the start is the robot's TF pose (``map`` frame to
 ``robot_base_frame``) when available, otherwise the last ``/initialpose``. Paths
 begin and end at the exact requested positions, and end with the goal's heading.
 
 Parameters: ``algorithm`` (astar | dijkstra | greedy | theta), ``connectivity``
-(4 | 8), ``robot_radius`` (m), ``smooth`` (bool), ``occupied_threshold`` (0..100),
-``unknown_is_occupied`` (bool), ``cost_weight`` (>= 0; 0 = plain distance, > 0 =
-also avoid high-cost cells such as Nav2's inflation gradient), ``map_topic``,
-``service_name``.
+(4 | 8), ``robot_radius`` (m), ``strict_clearance`` (bool: keep the radius along
+straight segments too, see :func:`gridplan.inflation.inflate`), ``smooth`` (bool),
+``occupied_threshold`` (0..100), ``unknown_is_occupied`` (bool), ``cost_weight``
+(>= 0; 0 = plain distance, > 0 = also avoid high-cost cells such as Nav2's
+inflation gradient), ``map_topic``, ``service_name``, ``plan_on_map_service``,
+``robot_base_frame``.
 
 With Nav2, point ``map_topic`` at ``/global_costmap/costmap`` and set
 ``occupied_threshold:=99``: Nav2 publishes its costmap with "inscribed" cells
@@ -59,6 +64,7 @@ class PlannerSettings:
     occupied_threshold: int = 50
     unknown_is_occupied: bool = True
     cost_weight: float = 0.0
+    strict_clearance: bool = False
 
     def __post_init__(self) -> None:
         if self.algorithm not in ALGORITHMS:
@@ -69,8 +75,6 @@ class PlannerSettings:
             raise ValueError(f"robot_radius must be non-negative, got {self.robot_radius}")
         if self.cost_weight < 0:
             raise ValueError(f"cost_weight must be non-negative, got {self.cost_weight}")
-        if self.cost_weight > 0 and self.algorithm == "theta":
-            raise ValueError("cost_weight > 0 needs a grid planner; Theta* is not cost-aware")
 
 
 _PARAMETER_TYPES: dict[str, type] = {"str": str, "int": int, "float": float, "bool": bool}
@@ -121,12 +125,14 @@ class PlannerCore:
 
     settings: PlannerSettings = field(default_factory=PlannerSettings)
     grid: OccupancyGrid | None = None
+    map_msg: Any = None  # the last map, kept so new settings can be re-applied to it
     planning_grid: OccupancyGrid | None = None
     frame_id: str = "map"
     start: Point | None = None
 
     def set_map(self, msg: Any) -> str:
         """Store a new map (inflated by the robot radius); return a log line."""
+        self.map_msg = msg
         self.grid = grid_from_msg(
             msg,
             occupied_threshold=self.settings.occupied_threshold,
@@ -135,11 +141,22 @@ class PlannerCore:
         )
         self.frame_id = msg.header.frame_id or "map"
         if self.settings.robot_radius > 0:
-            self.planning_grid = inflate(self.grid, self.settings.robot_radius)
+            self.planning_grid = inflate(
+                self.grid,
+                self.settings.robot_radius,
+                along_segments=self.settings.strict_clearance,
+            )
         else:
             self.planning_grid = self.grid
         rows, cols = self.grid.shape
         return f"map {cols}x{rows} @ {self.grid.resolution} m/cell in frame '{self.frame_id}'"
+
+    def update_settings(self, settings: PlannerSettings) -> str:
+        """Switch to new settings, re-processing the stored map (threshold, radius, costs)."""
+        self.settings = settings
+        if self.map_msg is None:
+            return f"settings updated: {settings}"
+        return f"settings updated, {self.set_map(self.map_msg)}: {settings}"
 
     def set_start(self, x: float, y: float) -> None:
         """Remember the robot's position (world coordinates)."""
@@ -249,6 +266,7 @@ def _make_node_class() -> type:
                 for f in fields(PlannerSettings)
             }
             self.core = PlannerCore(settings_from_parameters(params))
+            self.add_on_set_parameters_callback(self._on_set_parameters)
             map_topic = self.declare_parameter("map_topic", "map").value
             service_name = self.declare_parameter("service_name", "gridplan/get_plan").value
             map_service = self.declare_parameter(
@@ -276,6 +294,22 @@ def _make_node_class() -> type:
                 f"TF start {'on' if self.tf_buffer else 'off (tf2_ros missing)'}: "
                 f"{self.core.settings}"
             )
+
+        def _on_set_parameters(self, parameters: list[Any]) -> Any:
+            """Apply ``ros2 param set`` changes at once; reject invalid ones with the reason."""
+            from rcl_interfaces.msg import SetParametersResult
+
+            names = {f.name for f in fields(PlannerSettings)}
+            changed = {p.name: p.value for p in parameters if p.name in names}
+            if not changed:
+                return SetParametersResult(successful=True)
+            values = {name: getattr(self.core.settings, name) for name in names} | changed
+            try:
+                settings = settings_from_parameters(values)
+            except ValueError as error:
+                return SetParametersResult(successful=False, reason=str(error))
+            self.get_logger().info(self.core.update_settings(settings))
+            return SetParametersResult(successful=True)
 
         def _on_map(self, msg: Any) -> None:
             self.get_logger().info(self.core.set_map(msg))

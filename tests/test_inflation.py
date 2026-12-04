@@ -167,3 +167,58 @@ def test_inflated_path_keeps_clearance():
     for r, c in result.path:
         gaps = np.maximum(np.abs(obstacles - (r, c)) - 0.5, 0.0)
         assert np.hypot(gaps[:, 0], gaps[:, 1]).min() >= radius
+
+
+# --- clearance along straight segments --------------------------------------------
+
+
+def min_clearance_along(grid: OccupancyGrid, path, samples_per_cell: int = 40) -> float:
+    """Smallest distance (cells) from any sampled point on the path to an obstacle square."""
+    obstacles = np.argwhere(grid.occupied).astype(float)
+    best = math.inf
+    for (r0, c0), (r1, c1) in zip(path, path[1:], strict=False):
+        steps = max(2, int(math.dist((r0, c0), (r1, c1)) * samples_per_cell))
+        for t in np.linspace(0.0, 1.0, steps):
+            r, c = r0 + t * (r1 - r0), c0 + t * (c1 - c0)
+            gaps = np.maximum(np.abs(obstacles - (r, c)) - 0.5, 0.0)
+            best = min(best, float(np.hypot(gaps[:, 0], gaps[:, 1]).min()))
+    return best
+
+
+def smoothed_paths(radius: float, along_segments: bool, seeds=range(20)):
+    from gridplan.maps import corner_endpoints
+    from gridplan.smoothing import smooth_path
+
+    for seed in seeds:
+        grid = random_test_grid(seed, shape=(40, 40), density=0.03)
+        safe = inflate(grid, radius, along_segments=along_segments)
+        if safe.occupied.all():
+            continue
+        start, goal = corner_endpoints(safe)
+        result = astar(safe, start, goal)
+        if result.success:
+            yield grid, smooth_path(safe, result.path)
+
+
+def test_plain_inflation_can_lose_clearance_along_segments():
+    # Documents the problem the option solves: some smoothed segment comes closer
+    # than the robot radius on at least one of these fixed maps.
+    worst = min(min_clearance_along(g, p) for g, p in smoothed_paths(1.5, False))
+    assert worst < 1.5 - 0.2  # 1.23 cells on these maps
+
+
+def test_along_segments_guarantees_clearance_everywhere():
+    paths = list(smoothed_paths(1.5, True))
+    assert len(paths) >= 8  # enough maps actually tested (10 on these seeds)
+    for grid, path in paths:
+        assert min_clearance_along(grid, path) >= 1.5 - 1e-9
+
+
+def test_along_segments_adds_half_a_cell_diagonal():
+    from gridplan.inflation import HALF_CELL_DIAGONAL
+
+    grid = single_obstacle(15)
+    assert np.array_equal(
+        inflate(grid, 1.0, along_segments=True).occupied,
+        inflate(grid, 1.0 + HALF_CELL_DIAGONAL).occupied,
+    )

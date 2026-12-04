@@ -56,6 +56,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--inflate-border", action="store_true", help="also keep the robot away from the map edge"
     )
     parser.add_argument(
+        "--strict-clearance",
+        action="store_true",
+        help="keep the robot radius along straight (smoothed/Theta*) segments too",
+    )
+    parser.add_argument(
         "--cost-weight",
         type=float,
         default=0.0,
@@ -97,7 +102,12 @@ def build_planning_grid(args: argparse.Namespace, grid: OccupancyGrid) -> Occupa
     """The inflated grid, or None when the robot is a point (radius 0)."""
     if args.robot_radius <= 0:
         return None
-    inflated = inflate(grid, args.robot_radius, border_is_obstacle=args.inflate_border)
+    inflated = inflate(
+        grid,
+        args.robot_radius,
+        border_is_obstacle=args.inflate_border,
+        along_segments=args.strict_clearance,
+    )
     added = int(inflated.occupied.sum() - grid.occupied.sum())
     radius_cells = args.robot_radius / grid.resolution
     print(

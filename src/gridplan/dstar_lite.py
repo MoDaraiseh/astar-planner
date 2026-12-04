@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from gridplan._common import heap_key
 from gridplan.grid import (
     SQRT2,
     Cell,
@@ -45,7 +46,7 @@ from gridplan.grid import (
     free_neighbors,
 )
 from gridplan.heuristics import Heuristic, default_heuristic
-from gridplan.search import SearchResult, SearchStatus, _heap_key, astar
+from gridplan.search import SearchResult, SearchStatus, astar
 
 Key = tuple[float, float]
 INF = math.inf
@@ -87,13 +88,16 @@ class DStarLite:
         """
         if len(grid.shape) != 2:
             raise ValueError("D* Lite supports 2D grids only")
-        if getattr(grid, "is_cost_aware", False):
-            raise ValueError("D* Lite does not support cost-aware grids yet")
         for name, cell in (("start", start), ("goal", goal)):
             if not grid.in_bounds(cell):
                 raise ValueError(f"{name} {cell} is outside the grid of shape {grid.shape}")
         self._occupied = np.array(grid.occupied, dtype=bool)  # our own mutable copy
         self._resolution, self._origin = grid.resolution, grid.origin
+        # Traversal costs (see OccupancyGrid.with_costs). Entering cell n costs
+        # step * (1 + weight * costs[n]): moves are *directed*, which D* Lite handles
+        # as long as every cost is charged to the cell being entered, as here.
+        self._costs = grid.costs if grid.is_cost_aware else None
+        self._cost_weight = grid.cost_weight if grid.is_cost_aware else 0.0
         self._connectivity = connectivity
         self._h = heuristic if heuristic is not None else default_heuristic(connectivity)
         self.start, self.goal = start, goal
@@ -110,7 +114,13 @@ class DStarLite:
     @property
     def grid(self) -> OccupancyGrid:
         """A snapshot of the planner's current map."""
-        return OccupancyGrid(self._occupied, resolution=self._resolution, origin=self._origin)
+        return OccupancyGrid(
+            self._occupied,
+            resolution=self._resolution,
+            origin=self._origin,
+            costs=self._costs,
+            cost_weight=self._cost_weight,
+        )
 
     def plan(self) -> SearchResult:
         """Repair the search as needed and return the path from the current start.
@@ -236,8 +246,14 @@ class DStarLite:
                 return INF
             if self._occupied[a[0] + d_row, a[1]] or self._occupied[a[0], a[1] + d_col]:
                 return INF
-            return SQRT2
-        return 1.0
+            return self._entering(b, SQRT2)
+        return self._entering(b, 1.0)
+
+    def _entering(self, cell: Cell, step: float) -> float:
+        """Cost of a move of length ``step`` that enters ``cell``."""
+        if self._costs is None:
+            return step
+        return step * (1.0 + self._cost_weight * float(self._costs[cell]))
 
     def _key(self, cell: Cell) -> Key:
         """Priority ``(min(g, rhs) + h(start, cell) + km, min(g, rhs))``, rounded.
@@ -250,12 +266,15 @@ class DStarLite:
         then sort *after* the start and be left unsettled, breaking path extraction.
         """
         best = min(self._g_of(cell), self._rhs_of(cell))
-        return (_heap_key(best + self._h(self.start, cell) + self._km), _heap_key(best))
+        return (heap_key(best + self._h(self.start, cell) + self._km), heap_key(best))
 
     def _successors(self, cell: Cell) -> Iterator[tuple[Cell, float]]:
         if self._occupied[cell]:
             return iter(())  # an obstacle has no way out
-        return free_neighbors(self._occupied, cell, self._connectivity)
+        moves = free_neighbors(self._occupied, cell, self._connectivity)
+        if self._costs is None:
+            return moves
+        return ((nbr, self._entering(nbr, step)) for nbr, step in moves)
 
     def _predecessors(self, cell: Cell) -> Iterator[Cell]:
         # Moves are symmetric, so any cell that could move into `cell` is adjacent
@@ -354,7 +373,8 @@ def navigate(
 
     The robot starts with ``known`` (default: an empty map, the "free-space
     assumption"), senses every cell within ``sensor_range`` cells (Euclidean)
-    of itself, replans when it sees something new, and takes one step along
+    of itself (new obstacles, and believed obstacles that are actually gone),
+    replans when it sees something new, and takes one step along
     its current path.
 
     Args:
@@ -370,17 +390,25 @@ def navigate(
     if planner not in ("dstar", "astar"):
         raise ValueError(f"planner must be 'dstar' or 'astar', got {planner!r}")
     known_arr = np.zeros(true_grid.shape, dtype=bool) if known is None else known.occupied.copy()
+
+    def knowledge(occupied: np.ndarray) -> OccupancyGrid:
+        """The robot's map: its obstacles, the true grid's metadata and costs.
+
+        Traversal costs, if any, are taken as known in advance; only obstacles are sensed.
+        """
+        return true_grid.with_occupied(occupied)
+
     dstar = None
     if planner == "dstar":
-        dstar = DStarLite(OccupancyGrid(known_arr), start, goal, connectivity=connectivity)
+        dstar = DStarLite(knowledge(known_arr), start, goal, connectivity=connectivity)
     nav = NavigationResult(reached_goal=False, trajectory=[start])
     position, path, need_plan = start, [], True
     for _ in range(4 * true_grid.occupied.size):  # generous cap on steps
         changes = _sense(true_grid, known_arr, position, sensor_range)
         if changes or need_plan:
-            for cell in changes:
-                known_arr[cell] = True
-            result = _replan(dstar, changes, known_arr, position, goal, connectivity)
+            for cell, occupied in changes.items():
+                known_arr[cell] = occupied
+            result = _replan(dstar, changes, knowledge(known_arr), position, goal, connectivity)
             nav.total_expanded += result.nodes_expanded
             nav.replans += 0 if need_plan else 1
             need_plan = False
@@ -403,7 +431,11 @@ def navigate(
 def _sense(
     true_grid: OccupancyGrid, known: np.ndarray, position: Cell, sensor_range: float
 ) -> dict[Cell, bool]:
-    """Newly visible obstacles: cells within range that are blocked but not yet known."""
+    """Cells within range whose true state differs from what the robot believed.
+
+    Both directions: newly seen obstacles (``True``) and believed obstacles that
+    turn out to be free (``False``), e.g. a door that has been opened.
+    """
     rows, cols = true_grid.shape
     reach = int(math.floor(sensor_range))
     r0, c0 = position
@@ -411,20 +443,20 @@ def _sense(
     for r in range(max(0, r0 - reach), min(rows, r0 + reach + 1)):
         for c in range(max(0, c0 - reach), min(cols, c0 + reach + 1)):
             in_range = math.hypot(r - r0, c - c0) <= sensor_range
-            if in_range and true_grid.occupied[r, c] and not known[r, c]:
-                changes[(r, c)] = True
+            if in_range and bool(true_grid.occupied[r, c]) != bool(known[r, c]):
+                changes[(r, c)] = bool(true_grid.occupied[r, c])
     return changes
 
 
 def _replan(
     dstar: DStarLite | None,
     changes: dict[Cell, bool],
-    known: np.ndarray,
+    known: OccupancyGrid,
     position: Cell,
     goal: Cell,
     connectivity: Connectivity,
-) -> SearchResult:
+) -> SearchResult[Cell]:
     if dstar is not None:
         dstar.update_cells(changes)
         return dstar.plan()
-    return astar(OccupancyGrid(known), position, goal, connectivity=connectivity)
+    return astar(known, position, goal, connectivity=connectivity)

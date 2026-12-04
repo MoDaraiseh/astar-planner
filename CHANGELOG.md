@@ -63,8 +63,6 @@ version is in `pyproject.toml`.
 
 ## Known limitations
 
-- **Cost-aware Theta\* and D\* Lite** are not implemented; both raise a clear error on
-  a cost-aware grid. Use A* with cost-aware smoothing instead.
 - **3D** supports A*, Dijkstra and Greedy only; Theta\*, D\* Lite, inflation and
   smoothing are 2D-only.
 - **Performance.** Pure Python: D\* Lite expands fewer nodes than A*-from-scratch
@@ -73,5 +71,3 @@ version is in `pyproject.toml`.
 - **ROS / Nav2** are verified in CI containers, including a full Nav2 run on the
   loopback simulator (Jazzy); not yet in Gazebo or on a real robot. The loopback
   simulator has no physics or sensor noise. Rotated map origins are rejected.
-- **Clearance along straight segments.** Inflation guarantees clearance at cell
-  centres; a straight segment can pass up to about 0.71 cells closer.

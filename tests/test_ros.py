@@ -405,6 +405,15 @@ def test_node_end_to_end(msgs):  # pragma: no cover - runs in the ROS CI job
         assert (first.x, first.y) == pytest.approx((0.12, 0.03))
         assert (last.position.x, last.position.y) == pytest.approx((0.93, 0.47))
         assert abs(last.orientation.z) == pytest.approx(1.0)  # requested heading kept
+
+        # Runtime parameter changes apply immediately; invalid ones are rejected.
+        from rclpy.parameter import Parameter as RosParameter
+
+        ok = planner.set_parameters([RosParameter("robot_radius", value=0.12)])[0]
+        assert ok.successful and planner.core.settings.robot_radius == 0.12
+        bad = planner.set_parameters([RosParameter("connectivity", value=6)])[0]
+        assert not bad.successful and "connectivity" in bad.reason
+        assert planner.core.settings.connectivity == 8  # unchanged
     finally:
         rclpy.try_shutdown()
 
@@ -467,9 +476,12 @@ def test_core_cost_weight_keeps_away_from_walls(msgs, cost_weight):
         assert max(ys) >= 0.45  # moves out to the low-cost middle of the corridor
 
 
-def test_settings_reject_costs_with_theta():
-    with pytest.raises(ValueError, match="Theta"):
-        PlannerSettings(algorithm="theta", cost_weight=1.0)
+def test_settings_cost_weight(msgs):
+    # Every planner, Theta* included, supports costs.
+    core = PlannerCore(PlannerSettings(algorithm="theta", cost_weight=3.0, occupied_threshold=99))
+    core.set_map(map_msg(msgs, nav2_corridor(), resolution=0.1))
+    outcome = core.plan_between((0.05, 0.15), (3.95, 0.15))
+    assert max(p.pose.position.y for p in outcome.message.poses) >= 0.45
     with pytest.raises(ValueError, match="cost_weight"):
         PlannerSettings(cost_weight=-1.0)
 
@@ -543,3 +555,15 @@ def test_plan_to_prefers_a_given_start_over_initialpose(msgs):
     via_tf = core.plan_to(0.95, 0.45, start_xy=(0.85, 0.05))  # e.g. the robot's TF pose
     first = via_tf.message.poses[0].pose.position
     assert (first.x, first.y) == pytest.approx((0.85, 0.05))
+
+
+def test_update_settings_reprocesses_the_stored_map(msgs):
+    core = PlannerCore()
+    assert "settings updated" in core.update_settings(PlannerSettings(robot_radius=0.0))
+    core.set_map(map_msg(msgs, DOOR_MAP, resolution=0.1))
+    assert core.plan_between((0.45, 0.05), (0.45, 0.45)).message is not None
+    log = core.update_settings(PlannerSettings(robot_radius=0.12))  # wider than the door allows
+    assert "map 10x5" in log
+    assert core.plan_between((0.45, 0.05), (0.45, 0.45)).message is None
+    core.update_settings(PlannerSettings(robot_radius=0.0))
+    assert core.plan_between((0.45, 0.05), (0.45, 0.45)).message is not None

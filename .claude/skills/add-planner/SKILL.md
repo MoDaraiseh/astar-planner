@@ -15,8 +15,8 @@ Follow the existing planners (`search.py`, `theta_star.py`, `dstar_lite.py`).
 - Validate inputs the same way: out of bounds raises `ValueError`; start or goal in
   an obstacle returns `START_INVALID` / `GOAL_INVALID`; resolve connectivity with
   `resolve_connectivity`.
-- If it only supports 2D, or not cost-aware grids, raise a clear `ValueError` (see
-  `theta_star`).
+- Support cost-aware grids (`grid.is_cost_aware`; see `theta_star` and `dstar_lite`) or
+  raise a clear `ValueError`; same for 3D grids.
 - Add it to `plan()` and `ALGORITHMS` in `search.py`, and export it in `__init__.py`.
 
 ## Tests (new file `tests/test_<name>.py`)
