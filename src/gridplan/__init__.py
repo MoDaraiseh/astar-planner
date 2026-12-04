@@ -22,7 +22,7 @@ from gridplan.smoothing import line_of_sight, smooth_path
 from gridplan.theta_star import theta_star
 
 try:
-    __version__ = version("gridplan")  # single source of truth: pyproject.toml
+    __version__ = version("astar-planner")  # the distribution name; see pyproject.toml
 except PackageNotFoundError:  # running from a source tree without installing
     __version__ = "0.0.0"
 

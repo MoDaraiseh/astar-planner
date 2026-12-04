@@ -40,6 +40,11 @@ python -m venv .venv
 
 On Linux or macOS, use `.venv/bin/python` instead of `.venv\Scripts\python`.
 
+The package **installs as `astar-planner`** (the repository's name; `gridplan` was
+already taken on PyPI) and **imports as `gridplan`**. Released versions are on the
+[Releases page](https://github.com/MoDaraiseh/astar-planner/releases), with a wheel
+you can `pip install` directly.
+
 ```python
 from gridplan import astar, path_cost, smooth_path
 from gridplan.maps import load_ascii
