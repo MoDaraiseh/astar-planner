@@ -17,6 +17,8 @@ Conventions (REP 103 / ``nav_msgs/OccupancyGrid``):
 * ``info.origin`` is the world pose of the *outer corner* of cell (0, 0). Cell
   centres are therefore at ``origin + (index + 0.5) * resolution``. Rotated
   map origins are not supported.
+* Planning is on cell centres; :func:`path_to_msg` can add the exact start and
+  goal poses at the ends, so a robot is not asked to start up to half a cell away.
 """
 
 from __future__ import annotations
@@ -96,13 +98,33 @@ def cell_to_world(grid: OccupancyGrid, cell: Cell) -> tuple[float, float]:
     )
 
 
-def path_to_poses(grid: OccupancyGrid, path: Sequence[Cell]) -> list[tuple[float, float, float]]:
-    """World ``(x, y, yaw)`` for each cell of ``path``.
+Point = tuple[float, float]
 
-    Each pose faces the next one; the last pose keeps the previous heading (a
-    single-cell path faces along +x).
+
+def path_to_poses(
+    grid: OccupancyGrid,
+    path: Sequence[Cell],
+    *,
+    start: Point | None = None,
+    goal: Point | None = None,
+    goal_yaw: float | None = None,
+) -> list[tuple[float, float, float]]:
+    """World ``(x, y, yaw)`` poses for ``path``.
+
+    Planning happens on cell centres, but a robot asks to go from an exact start
+    pose to an exact goal pose. If given, ``start`` and ``goal`` are added as the
+    first and last poses. The extra hop from an exact point to its cell's centre
+    stays inside that one free cell (a convex square), so it cannot cross an
+    obstacle. ``start`` and ``goal`` must lie in the path's first and last cells.
+
+    Each pose faces the next one. The last pose takes ``goal_yaw`` if given, so the
+    robot ends with the requested heading; otherwise it keeps the previous heading.
     """
     points = [cell_to_world(grid, cell) for cell in path]
+    if points and start is not None and math.dist(start, points[0]) > _SAME_POINT:
+        points.insert(0, start)
+    if points and goal is not None and math.dist(goal, points[-1]) > _SAME_POINT:
+        points.append(goal)
     poses = []
     yaw = 0.0
     for i, (x, y) in enumerate(points):
@@ -110,7 +132,13 @@ def path_to_poses(grid: OccupancyGrid, path: Sequence[Cell]) -> list[tuple[float
             nx, ny = points[i + 1]
             yaw = math.atan2(ny - y, nx - x)
         poses.append((x, y, yaw))
+    if poses and goal_yaw is not None:
+        x, y, _ = poses[-1]
+        poses[-1] = (x, y, goal_yaw)
     return poses
+
+
+_SAME_POINT = 1e-9  # metres; closer than this, an exact endpoint is the cell centre
 
 
 def yaw_to_quaternion(yaw: float) -> tuple[float, float, float, float]:
@@ -119,7 +147,14 @@ def yaw_to_quaternion(yaw: float) -> tuple[float, float, float, float]:
 
 
 def path_to_msg(
-    grid: OccupancyGrid, path: Sequence[Cell], *, frame_id: str = "map", stamp: Any = None
+    grid: OccupancyGrid,
+    path: Sequence[Cell],
+    *,
+    frame_id: str = "map",
+    stamp: Any = None,
+    start: Point | None = None,
+    goal: Point | None = None,
+    goal_yaw: float | None = None,
 ) -> Any:
     """Build a ``nav_msgs/Path`` for ``path``.
 
@@ -128,6 +163,9 @@ def path_to_msg(
         path: Cells or waypoints from a planner.
         frame_id: Frame of the poses, normally the map's frame.
         stamp: Optional ``builtin_interfaces/Time`` for the headers.
+        start: Exact start position (metres) to begin the path with.
+        goal: Exact goal position (metres) to end the path with.
+        goal_yaw: Heading (radians) for the final pose.
 
     Raises:
         ImportError: If the ROS 2 message packages are not available.
@@ -137,7 +175,7 @@ def path_to_msg(
 
     msg = Path()
     _fill_header(msg.header, frame_id, stamp)
-    for x, y, yaw in path_to_poses(grid, path):
+    for x, y, yaw in path_to_poses(grid, path, start=start, goal=goal, goal_yaw=goal_yaw):
         pose = PoseStamped()
         _fill_header(pose.header, frame_id, stamp)
         pose.pose.position.x, pose.pose.position.y = x, y
@@ -153,7 +191,11 @@ def _fill_header(header: Any, frame_id: str, stamp: Any) -> None:
         header.stamp = stamp
 
 
+def quaternion_to_yaw(q: Any) -> float:
+    """Yaw (radians) of a quaternion message, assuming a rotation about z only."""
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
 def _yaw(q: Any) -> float:
-    """Yaw of a quaternion (assumed to be a pure rotation about z), rounded to 1e-9."""
-    yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
-    return round(yaw, 9) + 0.0  # + 0.0 turns -0.0 into 0.0
+    """:func:`quaternion_to_yaw`, rounded to 1e-9 (for the "is this rotated?" check)."""
+    return round(quaternion_to_yaw(q), 9) + 0.0  # + 0.0 turns -0.0 into 0.0

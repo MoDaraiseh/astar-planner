@@ -42,7 +42,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         include:
           - os: windows-latest
             python-version: "3.14"
@@ -61,10 +61,14 @@ jobs:
         run: python -m pytest --cov=gridplan --cov-report=term
 
   ros2:
-    name: ROS 2 Jazzy (real messages + node end-to-end)
+    name: ROS 2 ${{ matrix.distro }} (real messages + node end-to-end)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container: ros:jazzy
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [humble, jazzy]
+    container: ros:${{ matrix.distro }}
     env:
       MPLBACKEND: Agg
     defaults:
@@ -77,15 +81,19 @@ jobs:
       - name: Install message packages and gridplan
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends python3-pip python3-venv \
-            ros-jazzy-nav-msgs ros-jazzy-geometry-msgs
-          # The venv sees ROS's system packages (rclpy, message types).
+          apt-get install -y --no-install-recommends python3-pip python3-venv             ros-${{ matrix.distro }}-nav-msgs ros-${{ matrix.distro }}-geometry-msgs             ros-${{ matrix.distro }}-tf2-ros-py
+          # The venv sees ROS's system packages (rclpy, message types, tf2_ros).
           python3 -m venv --system-site-packages /opt/venv
+          # Ubuntu 22.04's pip is too old for editable installs from pyproject.toml.
+          /opt/venv/bin/python -m pip install --upgrade pip
           /opt/venv/bin/python -m pip install -e ".[dev]"
       - name: ROS tests (none may be skipped)
         run: |
-          source /opt/ros/jazzy/setup.bash
-          /opt/venv/bin/python -c "import rclpy, nav_msgs.msg; print('ROS 2 found')"
+          source /opt/ros/${{ matrix.distro }}/setup.bash
+          /opt/venv/bin/python -c "import rclpy, nav_msgs.msg, tf2_ros; print('ROS 2 found')"
+          # ROS's own pytest plugins (launch_testing on Humble) are not compatible with
+          # the pytest in the venv, and these tests need none of them.
+          export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
           /opt/venv/bin/python -m pytest tests/test_ros.py -v -rs | tee out.txt
           # Fail if the end-to-end test was skipped, i.e. ROS was not really used.
           ! grep -q "SKIPPED" out.txt
@@ -93,10 +101,14 @@ jobs:
         run: test -x /opt/venv/bin/gridplan-ros-planner
 
   nav2:
-    name: Nav2 plugin (colcon build + planner_server end-to-end)
+    name: Nav2 ${{ matrix.distro }} (colcon build + planner_server end-to-end)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    container: ros:jazzy
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [humble, jazzy]
+    container: ros:${{ matrix.distro }}
     env:
       MPLBACKEND: Agg
     defaults:
@@ -108,22 +120,58 @@ jobs:
           persist-credentials: false
       - name: Install Nav2, build tools and gridplan
         run: |
+          d=${{ matrix.distro }}
           apt-get update
-          apt-get install -y --no-install-recommends build-essential cmake \
-            python3-pip python3-venv python3-colcon-common-extensions \
-            ros-jazzy-nav2-core ros-jazzy-nav2-costmap-2d ros-jazzy-nav2-util \
-            ros-jazzy-nav2-planner ros-jazzy-nav2-lifecycle-manager ros-jazzy-nav2-msgs \
-            ros-jazzy-tf2-ros ros-jazzy-pluginlib
+          apt-get install -y --no-install-recommends build-essential cmake             python3-pip python3-venv python3-colcon-common-extensions             ros-$d-rosidl-default-generators ros-$d-nav2-core ros-$d-nav2-costmap-2d             ros-$d-nav2-util ros-$d-nav2-planner ros-$d-nav2-lifecycle-manager             ros-$d-nav2-msgs ros-$d-tf2-ros ros-$d-pluginlib
           python3 -m venv --system-site-packages /opt/venv
+          # Ubuntu 22.04's pip is too old for editable installs from pyproject.toml.
+          /opt/venv/bin/python -m pip install --upgrade pip
           /opt/venv/bin/python -m pip install -e .
-      - name: Build the plugin (warnings are errors)
+      - name: Build gridplan_msgs and the plugin (warnings are errors)
         run: |
-          source /opt/ros/jazzy/setup.bash
+          source /opt/ros/${{ matrix.distro }}/setup.bash
           colcon build --base-paths ros2 --event-handlers console_direct+
       - name: planner_server plans through the gridplan plugin
         timeout-minutes: 5
         run: |
-          source /opt/ros/jazzy/setup.bash
+          source /opt/ros/${{ matrix.distro }}/setup.bash
           source install/setup.bash
           export PATH=/opt/venv/bin:$PATH
           python ros2/gridplan_nav2_plugin/test/nav2_end_to_end.py
+
+  nav2-sim:
+    name: Nav2 simulation (Jazzy loopback sim drives a TurtleBot3 to a goal)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container: ros:jazzy
+    env:
+      MPLBACKEND: Agg
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nav2, the loopback simulator and gridplan
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake             python3-pip python3-venv python3-colcon-common-extensions             ros-jazzy-rosidl-default-generators ros-jazzy-navigation2             ros-jazzy-nav2-bringup ros-jazzy-nav2-loopback-sim ros-jazzy-nav2-minimal-tb3-sim
+          python3 -m venv --system-site-packages /opt/venv
+          # Ubuntu 22.04's pip is too old for editable installs from pyproject.toml.
+          /opt/venv/bin/python -m pip install --upgrade pip
+          /opt/venv/bin/python -m pip install -e .
+      - name: Build gridplan_msgs and the plugin
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build --base-paths ros2 --event-handlers console_direct+
+      - name: Navigate to a goal with gridplan as the global planner
+        timeout-minutes: 15
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source install/setup.bash
+          export PATH=/opt/venv/bin:$PATH
+          python ros2/gridplan_nav2_plugin/test/nav2_sim_navigation.py
+      - name: gridplan node log
+        if: always()
+        run: cat /tmp/gridplan_node.log || true

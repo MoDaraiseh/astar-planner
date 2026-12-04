@@ -382,6 +382,29 @@ def test_node_end_to_end(msgs):  # pragma: no cover - runs in the ROS CI job
         future = client.call_async(request)
         assert spin_until(future.done)
         assert len(future.result().plan.poses) == 0
+
+        # With TF available, /goal_pose plans start at the robot's TF pose, exactly,
+        # instead of the earlier /initialpose (0.05, 0.05).
+        from geometry_msgs.msg import TransformStamped
+        from tf2_ros import StaticTransformBroadcaster
+
+        broadcaster = StaticTransformBroadcaster(helper)
+        robot = TransformStamped()
+        robot.header.frame_id, robot.child_frame_id = "map", "base_link"
+        robot.transform.translation.x, robot.transform.translation.y = 0.12, 0.03
+        robot.transform.rotation.w = 1.0
+        broadcaster.sendTransform(robot)
+        assert spin_until(lambda: planner._robot_position() is not None)
+        received.clear()
+        goal.pose.position.x, goal.pose.position.y = 0.93, 0.47
+        goal.pose.orientation.z, goal.pose.orientation.w = 1.0, 0.0  # facing -x
+        goal_pub.publish(goal)
+        assert spin_until(lambda: bool(received)), "no /plan after TF start"
+        first = received[0].poses[0].pose.position
+        last = received[0].poses[-1].pose
+        assert (first.x, first.y) == pytest.approx((0.12, 0.03))
+        assert (last.position.x, last.position.y) == pytest.approx((0.93, 0.47))
+        assert abs(last.orientation.z) == pytest.approx(1.0)  # requested heading kept
     finally:
         rclpy.try_shutdown()
 
@@ -465,3 +488,58 @@ def test_parameters_convert_leniently():
         settings_from_parameters({"cost_weight": True})
     with pytest.raises(ValueError, match="unknown"):
         settings_from_parameters({"speed": 1.0})
+
+
+# --- exact endpoints, request maps, start selection ------------------------------------
+
+
+def test_poses_use_exact_endpoints_and_goal_heading():
+    path = [(0, 0), (0, 1), (1, 1)]  # cell centres (-0.75, 2.25) ... (-0.25, 2.75)
+    poses = path_to_poses(GRID, path, start=(-0.9, 2.1), goal=(-0.3, 2.9), goal_yaw=1.0)
+    assert poses[0][:2] == pytest.approx((-0.9, 2.1))  # exact start first...
+    assert poses[1][:2] == pytest.approx(cell_to_world(GRID, (0, 0)))  # ...then its cell centre
+    assert poses[-1] == pytest.approx((-0.3, 2.9, 1.0))  # exact goal, requested heading
+    assert len(poses) == len(path) + 2
+    # The extra hops stay inside the endpoint cells, which the planner checked are free.
+    assert world_to_cell(GRID, *poses[0][:2]) == world_to_cell(GRID, *poses[1][:2]) == (0, 0)
+    assert world_to_cell(GRID, *poses[-1][:2]) == world_to_cell(GRID, *poses[-2][:2]) == (1, 1)
+
+
+def test_no_duplicate_pose_when_endpoint_is_the_cell_centre():
+    path = [(0, 0), (0, 1)]
+    centre = cell_to_world(GRID, (0, 0))
+    assert len(path_to_poses(GRID, path, start=centre)) == 2
+
+
+def test_core_paths_start_and_end_exactly_where_asked(msgs):
+    core = PlannerCore()
+    core.set_map(map_msg(msgs, DOOR_MAP, resolution=0.1))
+    outcome = core.plan_between((0.02, 0.07), (0.97, 0.43), goal_yaw=-1.5)
+    poses = outcome.message.poses
+    first, last = poses[0].pose, poses[-1].pose
+    assert (first.position.x, first.position.y) == pytest.approx((0.02, 0.07))
+    assert (last.position.x, last.position.y) == pytest.approx((0.97, 0.43))
+    q = last.orientation
+    assert 2 * math.atan2(q.z, q.w) == pytest.approx(-1.5)
+
+
+def test_plan_on_map_uses_the_map_in_the_request(msgs):
+    core = PlannerCore(PlannerSettings(occupied_threshold=99))
+    assert core.planning_grid is None  # nothing subscribed
+    outcome = core.plan_on_map(map_msg(msgs, DOOR_MAP, resolution=0.1), (0.05, 0.05), (0.95, 0.45))
+    assert outcome.message is not None, outcome.log
+    # A newer map in the next request replaces it: here the door is closed.
+    closed = [row[:] for row in DOOR_MAP]
+    closed[2] = [100] * 10
+    outcome = core.plan_on_map(map_msg(msgs, closed, resolution=0.1), (0.05, 0.05), (0.95, 0.45))
+    assert outcome.message is None and "planning failed" in outcome.log
+
+
+def test_plan_to_prefers_a_given_start_over_initialpose(msgs):
+    core = PlannerCore()
+    core.set_map(map_msg(msgs, DOOR_MAP, resolution=0.1))
+    assert "no start pose" in core.plan_to(0.95, 0.45).log
+    core.set_start(0.05, 0.05)  # /initialpose
+    via_tf = core.plan_to(0.95, 0.45, start_xy=(0.85, 0.05))  # e.g. the robot's TF pose
+    first = via_tf.message.poses[0].pose.position
+    assert (first.x, first.y) == pytest.approx((0.85, 0.05))

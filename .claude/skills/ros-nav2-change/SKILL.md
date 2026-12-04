@@ -1,6 +1,6 @@
 ---
 name: ros-nav2-change
-description: How to change and verify the ROS 2 adapter, the planner node or the C++ Nav2 plugin in gridplan, which cannot be built or run on the development machine. Use when editing src/gridplan/ros.py, src/gridplan/ros_node.py, anything under ros2/, or the ros2/nav2 CI jobs.
+description: How to change and verify the ROS 2 adapter, the planner node, gridplan_msgs or the C++ Nav2 plugin in gridplan, which cannot be built or run on the development machine. Use when editing src/gridplan/ros.py, src/gridplan/ros_node.py, anything under ros2/, or the ros2/nav2/nav2-sim CI jobs.
 ---
 
 # Change the ROS 2 / Nav2 code
@@ -17,8 +17,13 @@ verification is CI, in the official `ros:jazzy` container.
 2. Message types are imported lazily, inside functions, never at module import, so
    `import gridplan` works without ROS.
 3. For the C++ plugin there is no local compiler check: reread the code against the
-   Nav2 Jazzy `nav2_core::GlobalPlanner` API. CMake builds with `-Werror`.
-4. Run the `verify` skill.
+   `nav2_core::GlobalPlanner` API of **both** Humble and Jazzy (read the sources with
+   `gh api "repos/ros-navigation/navigation2/contents/<path>?ref=humble"`). Humble's
+   `createPlan()` has no cancel checker and no specific planner exceptions. CMake
+   builds with `-Werror`. Keep the Python package compatible with Python 3.10.
+4. For risky changes, work on a branch and run CI there:
+   `gh workflow run ci.yml --ref <branch>`; merge to main only when it is green.
+5. Run the `verify` skill.
 
 ## After pushing
 
@@ -34,9 +39,13 @@ gh run view --job "$job" --log | grep -E "Created global planner plugin|GetPlan:
 ```
 
 - `ros2` job: fails if the end-to-end node test was skipped.
-- `nav2` job: builds the plugin with colcon and runs
-  `ros2/gridplan_nav2_plugin/test/nav2_end_to_end.py` against a real
-  `planner_server` (path through a door; goal in a wall rejected).
+- `nav2` jobs (Humble, Jazzy): build gridplan_msgs and the plugin with colcon and
+  run `ros2/gridplan_nav2_plugin/test/nav2_end_to_end.py` against a real
+  `planner_server` (path through a door with exact endpoints; goal in a wall
+  rejected; a door closed in the live costmap rejected).
+- `nav2-sim` job (Jazzy): `nav2_sim_navigation.py` runs Nav2's full stack on the
+  loopback simulator; a TurtleBot3 must reach a goal on gridplan's paths. Its step
+  "gridplan node log" prints every plan the node served.
 
 ## Conventions to keep
 

@@ -57,8 +57,12 @@ python -m venv .venv                                         # once
   corner of cell (0,0)). Message types imported lazily, never at module import.
 - `src/gridplan/ros_node.py`: `PlannerCore` and `settings_from_parameters` (all logic, no rclpy,
   unit-tested) + a thin rclpy node; console script `gridplan-ros-planner`.
+- `ros2/gridplan_msgs/`: the `PlanOnMap` service (map + start + goal -> path).
 - `ros2/gridplan_nav2_plugin/`: C++ Nav2 GlobalPlanner plugin (ament_cmake, `-Werror`) that
-  forwards createPlan() to the node's `nav_msgs/srv/GetPlan` service.
+  sends Nav2's current costmap with each request to the node's `PlanOnMap` service. Builds for
+  Humble and Jazzy (`GRIDPLAN_NAV2_CANCEL_CHECKER` from CMake, exception header via
+  `__has_include`). Tests: `test/nav2_end_to_end.py` (planner_server) and
+  `test/nav2_sim_navigation.py` (full Nav2 on the Jazzy loopback simulator).
 - `src/gridplan/viz.py`: `plot_result`, `animate_search`, `plot_navigation`, `plot_result_3d`,
   `trace_frames`, `COLORS`.
 - `tests/conftest.py`: `reference_costs`, an independent Dijkstra used as ground truth. Do not
@@ -68,7 +72,8 @@ python -m venv .venv                                         # once
 
 ## Conventions
 
-- `src/` layout; package is `gridplan`. Python >=3.11, runtime deps numpy + matplotlib only.
+- `src/` layout; package is `gridplan`. Python >=3.10 (ROS 2 Humble), runtime deps numpy +
+  matplotlib only.
   The version lives in pyproject.toml only (`__version__` reads package metadata).
 - Coordinates are `(row, col)` tuples (`Cell`), or `(layer, row, col)` in 3D, matching numpy
   indexing. Never `(x, y)`; world x/y only appear in the ROS adapter. When plotting, x = col.
@@ -85,7 +90,8 @@ python -m venv .venv                                         # once
   to dodge bad random inputs. Subprocess/script tests carry `@pytest.mark.slow`.
 - Docs: Python examples must run; a `print(...)  # expected` comment must match real output.
   Mark an example that cannot run with `<!-- not-run: reason -->` right before it.
-- ROS 2 and Nav2 cannot run on this machine: only the CI `ros2` and `nav2` jobs verify them.
+- ROS 2 and Nav2 cannot run on this machine: only the CI `ros2`, `nav2` (Humble + Jazzy) and
+  `nav2-sim` jobs verify them. Paths start/end at the exact requested poses.
 - Commits: conventional messages (`feat:`, `fix:`, `chore:`, `docs:`, `test:`), only after the
   `verify` skill passes. Update CHANGELOG.md for notable changes.
 - Generated outputs go in `out/` (git-ignored); documentation images in `docs/images/`.

@@ -1,0 +1,10 @@
+# Plan from start to goal on the map sent with this request.
+# The Nav2 plugin sends its current global costmap, so the plan is never made on a
+# stale copy of the map.
+nav_msgs/OccupancyGrid map
+geometry_msgs/PoseStamped start
+geometry_msgs/PoseStamped goal
+---
+# Empty plan.poses means no path was found; message says why.
+nav_msgs/Path plan
+string message

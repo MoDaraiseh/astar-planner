@@ -3,6 +3,24 @@
 Notable changes, newest first. There are no tagged releases yet; the package
 version is in `pyproject.toml`.
 
+## Unreleased: 0.2.0 (robot readiness)
+
+- **Exact endpoints.** Paths start and end at exactly the requested poses, and end
+  with the goal's heading, instead of at the nearest cell centres. The extra hop to
+  a cell centre stays inside that free cell.
+- **Live costmap.** The Nav2 plugin now sends Nav2's current costmap with every
+  request through a new `gridplan_msgs/srv/PlanOnMap` service (new package
+  `ros2/gridplan_msgs`), so gridplan never plans on a stale published copy. CI
+  proves it: after a door is closed in the live costmap, planning fails.
+- **TF start pose.** For `/goal_pose`, the node takes the robot's start from TF
+  (`map` to `robot_base_frame`), falling back to `/initialpose`.
+- **Humble.** The plugin compiles against Nav2 Humble and Jazzy (different
+  `createPlan()` signature and exception types), and the package supports Python
+  3.10. CI runs the ROS and Nav2 jobs on both distributions.
+- **Simulation test.** CI runs Nav2's full navigation stack on the loopback
+  simulator with a TurtleBot3, gridplan as the only global planner, and checks the
+  robot reaches the goal.
+
 ## Unreleased: 0.2.0 (cleanup)
 
 - **Type checking.** mypy runs clean on `src/` and in CI. The search engine is now
@@ -52,8 +70,8 @@ version is in `pyproject.toml`.
 - **Performance.** Pure Python: D\* Lite expands fewer nodes than A*-from-scratch
   but is slower in wall-clock time at these map sizes, and cost-aware A* expands
   about 3× more nodes than plain A*.
-- **ROS / Nav2** are verified in CI containers only, not yet on a robot or in a
-  simulator. Paths start and end at cell centres, rotated map origins are rejected,
-  and the node plans on the last *published* costmap.
+- **ROS / Nav2** are verified in CI containers, including a full Nav2 run on the
+  loopback simulator (Jazzy); not yet in Gazebo or on a real robot. The loopback
+  simulator has no physics or sensor noise. Rotated map origins are rejected.
 - **Clearance along straight segments.** Inflation guarantees clearance at cell
   centres; a straight segment can pass up to about 0.71 cells closer.

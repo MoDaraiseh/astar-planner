@@ -7,6 +7,7 @@ endif()
 
 set(dependencies
   geometry_msgs
+  gridplan_msgs
   nav2_core
   nav2_costmap_2d
   nav2_util
@@ -27,6 +28,12 @@ target_include_directories(${PROJECT_NAME} PUBLIC
   $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
 )
 ament_target_dependencies(${PROJECT_NAME} ${dependencies})
+
+# Humble and Iron: GlobalPlanner::createPlan() has no cancel_checker argument.
+if(NOT "$ENV{ROS_DISTRO}" STREQUAL "humble" AND NOT "$ENV{ROS_DISTRO}" STREQUAL "iron")
+  target_compile_definitions(${PROJECT_NAME} PUBLIC GRIDPLAN_NAV2_CANCEL_CHECKER)
+endif()
+message(STATUS "gridplan_nav2_plugin: building for ROS_DISTRO=$ENV{ROS_DISTRO}")
 
 pluginlib_export_plugin_description_file(nav2_core gridplan_planner_plugin.xml)
 
