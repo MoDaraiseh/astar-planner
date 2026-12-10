@@ -1,8 +1,20 @@
 # CLAUDE.md — gridplan
 
+Never add Co-Authored-By trailers, 'Generated with Claude Code' lines, or session links to commits, PR descriptions or tags.
+
 Path-planning library for occupancy grids (robotics): A* and baselines, Theta*, D* Lite,
 inflation and costs, smoothing, 3D, ROS 2 adapter and a Nav2 plugin. Owner is a
 Robotics & AI student: favour clarity and explain design decisions over cleverness.
+
+## Rules that always apply
+
+- No invented numbers: benchmark figures, node counts and timings in README.md, docs/ and
+  CHANGELOG.md come from real `scripts/benchmark.py` runs (the deterministic ones are re-checked
+  by `tests/test_benchmark_numbers.py`).
+- ROS 2 and Nav2 changes count as verified only when the CI jobs pass; say so rather than
+  claiming a local check.
+- Commit in small, focused steps, authored as the repository owner. Push, tag or release only
+  when asked.
 
 ## Commands (run from repo root; Windows paths)
 
@@ -28,6 +40,8 @@ python -m venv .venv                                         # once
 - `refresh-doc-images`: regenerate `docs/images/` with the exact commands.
 - `add-planner`: checklist for adding a planning algorithm.
 - `ros-nav2-change`: how to change and verify ROS/Nav2 code (CI-only verification).
+- `sample-maps`: change or add a map in `maps/` and everything that loads it.
+- `release`: bump the version, date the CHANGELOG and tag a release.
 
 ## Layout
 

@@ -3,6 +3,10 @@
 Notable changes, newest first. Releases are tagged `vX.Y.Z` and published as
 GitHub Releases; the package installs as `astar-planner` and imports as `gridplan`.
 
+## Unreleased
+
+- Project skills for changing the sample maps and cutting a release.
+
 ## 0.2.0 (2026-12-04)
 
 ### Packaging
